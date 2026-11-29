@@ -60,4 +60,4 @@ validated parameters, and [`CLAUDE.md`](CLAUDE.md) for an orientation map.
 
 ## License
 
-MIT.
+MIT. See [`LICENSE`](LICENSE).

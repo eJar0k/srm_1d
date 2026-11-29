@@ -119,6 +119,8 @@ is consistent with the measurement.
 
 ### Repository
 
+- **Licence file:** the MIT licence text is now in `LICENSE` (the standard MIT
+  text) and ships with the package.
 - **Reference PDFs are no longer distributed:** `docs/references/*.pdf` is
   untracked and gitignored. `docs/references/README.md` lists the papers;
   obtain them from the publisher.
