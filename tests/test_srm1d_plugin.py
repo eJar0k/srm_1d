@@ -270,6 +270,42 @@ def test_progress_callback_cancels_run(om):
     assert sr.motor is motor  # a real (if partial) SimulationResult
 
 
+def test_status_reporter_sends_status_only_when_it_changes():
+    from srm_1d.srm1d_plugin import _status_reporter
+    calls = []
+    report = _status_reporter(lambda p, status=None: calls.append((p, status)))
+    report(0.0, 'a')
+    report(0.01, 'a')
+    report(0.5, 'b')
+    assert calls == [(0.0, 'a'), (0.01, None), (0.5, 'b')]
+
+    # A callback without the keyword is called exactly as before.
+    plain = []
+    report = _status_reporter(lambda p: plain.append(p))
+    report(0.0, 'a')
+    report(0.5, 'b')
+    assert plain == [0.0, 0.5]
+
+
+def test_progress_callback_gets_startup_then_running_status(om):
+    """The GUI shows why the bar sits near 0 at first: setup and, on the first
+    run after installing, the Numba compile."""
+    from srm_1d.srm1d_plugin import (
+        simulate_motor, STARTUP_STATUS, RUNNING_STATUS)
+    solvers, om_motor = om
+    motor = _canonical_motor(om_motor)
+    statuses = []
+
+    def callback(progress, status=None):
+        if status is not None:
+            statuses.append(status)
+        return False
+
+    simulate_motor(motor, callback=callback, t_max=0.3, P_cutoff=1.0)
+    assert statuses[0] == STARTUP_STATUS
+    assert RUNNING_STATUS in statuses
+
+
 def test_motor_round_trips_igniter_block(om):
     """Phase 6 task 4: openMotor's Motor carries the data.igniter block
     through getDict/applyDict (closes the Phase 4 caveat)."""

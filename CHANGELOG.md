@@ -89,6 +89,10 @@ the main open problem.
   - split burn and geometry refresh cadences.
 - **`srm_1d.tools.guarded_run`:** runs a job under a whole-process-tree memory
   cap and a timeout. Sensitivity sweeps now default to 2 workers.
+- **Startup status in openMotor's progress dialog:** while the solver sets up
+  and, on the first run after installing, compiles, the dialog says so instead
+  of sitting near 0 %. A progress callback receives the status only if it takes
+  a `status` keyword; other callbacks are called as before.
 
 ### Breaking API changes (summary)
 

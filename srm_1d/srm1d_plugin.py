@@ -22,6 +22,7 @@ back to the built-in BPNV pyrogen for motors that predate the block. The GUI
 solver picker (D6) is Phase 6 task 1, verified live in the openMotor app.
 """
 
+import inspect
 import math as _math
 import threading
 import time as _time
@@ -63,6 +64,14 @@ _SOLID_HEATING_CHOICES = ('conduction', 'peretz', 'goodman')
 # peak P, burn time, and impulse stay faithful. srm_1d's own full-resolution
 # channels are untouched (analysis / CSV use those).
 GUI_MAX_POINTS = 5000
+
+# Status lines for progress displays that show one (see _status_reporter).
+# Startup covers the setup and the Numba compile of the solver. The compile
+# happens on the first run after installing (about 45 s on a desktop); later
+# runs load the compiled code from Numba's cache in seconds.
+STARTUP_STATUS = ('Preparing the solver. The first run after installing '
+                  'compiles it, which can take a minute or two.')
+RUNNING_STATUS = 'Running simulation...'
 
 
 def _om():
@@ -391,6 +400,27 @@ def simulate_motor(motor, igniter_pyrogen=None, callback=None, **sim_overrides):
     return _result_to_om_simresult(motor, result, perf, geo, prop)
 
 
+def _status_reporter(callback):
+    """Return ``report(value, status)``, which calls ``callback(value)``. If
+    ``callback`` takes a ``status`` keyword, as openMotor's GUI progress
+    callback does, ``report`` also passes ``status`` whenever it changes.
+    Callbacks without the keyword are called exactly as before."""
+    try:
+        params = inspect.signature(callback).parameters.values()
+    except (TypeError, ValueError):  # builtins without a signature
+        params = ()
+    takes_status = any(p.name == 'status' or p.kind is inspect.Parameter.VAR_KEYWORD
+                       for p in params)
+    last = [None]
+
+    def report(value, status):
+        if takes_status and status != last[0]:
+            last[0] = status
+            return callback(value, status=status)
+        return callback(value)
+    return report
+
+
 def _run_with_progress(run_simulation, geo, prop, args, callback,
                        poll_interval=0.05):
     """Run ``run_simulation`` in a worker thread while polling its shared
@@ -399,7 +429,10 @@ def _run_with_progress(run_simulation, geo, prop, args, callback,
 
     The loop releases the GIL (``nogil=True``), so this thread runs
     concurrently and sees progress update live. Returns the worker's result;
-    re-raises any exception the worker hit."""
+    re-raises any exception the worker hit. A callback that takes a ``status``
+    keyword is also told when startup (setup and the first-run compile) ends
+    and the simulation itself begins."""
+    report = _status_reporter(callback)
     progress_state = np.zeros(2, dtype=np.float64)
     args['progress_state'] = progress_state
     holder = {}
@@ -458,7 +491,8 @@ def _run_with_progress(run_simulation, geo, prop, args, callback,
                 target = TAIL_CAP          # only true completion fills the bar
         if target > displayed:
             displayed = target             # monotonic
-        if callback(displayed):
+        status = STARTUP_STATUS if phys <= 0.0 else RUNNING_STATUS
+        if report(displayed, status):
             progress_state[1] = 1.0         # request cooperative cancel
         _time.sleep(poll_interval)
     worker.join()
