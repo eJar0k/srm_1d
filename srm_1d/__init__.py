@@ -23,7 +23,7 @@ To define a parametric geometry programmatically, build it directly via
 ``build_snapped_geometry`` from ``grain_geometry``.
 """
 
-__version__ = "0.8.1"
+__version__ = "0.9.0a1"
 
 # Main entry point
 from .simulation import run_simulation

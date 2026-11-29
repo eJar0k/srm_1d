@@ -10,12 +10,21 @@ firing — ignition transient, plateau, erosive lift, and tail-off.
 
 - **PISO transient core** — pressure–velocity coupling, TDMA, adaptive CFL.
 - **Ma 2020 erosive burning** — Haaland → Gnielinski → bisection closure.
-- **Pyrogen ignition** — Goodman integral solid-heating subsolver, choked
-  igniter plenum, and uncontained (`head_basket`/`aft_basket`) topologies.
+- **Pyrogen ignition** — exact 1-D solid conduction with Peretz convective
+  heating, an auto-sized igniter charge, and an igniter plenum or uncontained
+  (`head_basket`/`aft_basket`) pellets.
 - **N-species bore gas** with per-cell transport (frozen / effective).
 - **openMotor integration** — loads `.ric` motors and registers as an
   openMotor solver plugin (`srm_1d.srm1d_plugin`).
 - **FMM grain regression** via a bridge to a local openMotor checkout.
+
+## Windows app (preview, no Python needed)
+
+An early Windows build of openMotor with srm_1d as its transient solver is
+available for testing:
+[openMotor + srm_1d 0.9.0-alpha.1](https://github.com/eJar0k/openMotor/releases/tag/srm1d-v0.9.0-alpha.1).
+Read the warnings in its release notes before using it. Results are
+preliminary: see "Validation state" in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Install
 

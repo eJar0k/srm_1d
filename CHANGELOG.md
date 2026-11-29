@@ -6,6 +6,12 @@ Log". Each entry below names its log entry or worklog in brackets.
 
 ## Unreleased: 0.9.0-dev (branch `openmotor-frontend`, since v0.8.1)
 
+**Pre-release `v0.9.0-alpha.1` (2026-11-29)**, on branch
+`packaging/frozen-openmotor-import`: everything below, packaged with the
+openMotor fork as a Windows preview build for testers
+([release](https://github.com/eJar0k/openMotor/releases/tag/srm1d-v0.9.0-alpha.1)).
+The package version is `0.9.0a1`.
+
 This cycle verified the solver against exact solutions and rebuilt the
 ignition and igniter models. It found and fixed several conservation and
 pressure-solver bugs.

@@ -1,4 +1,4 @@
-# 1D SRM Internal Ballistics Simulator (srm_1d v0.8.1)
+# 1D SRM Internal Ballistics Simulator (srm_1d v0.9.0a1)
 
 A transient 1D finite-volume solver for solid rocket motor internal
 ballistics with the Ma et al. (2020) erosive burning model. Also runs
@@ -6,7 +6,7 @@ inside the openMotor GUI as a solver plugin (see `srm1d_plugin.py`).
 
 **Performance:** ~45–90k steps/s (compiled time loop with Numba JIT;
 FMM grains run faster than cylindrical due to fewer per-step ops)
-**Tests:** pytest (~408) | **Adapter:** reads openMotor .ric files
+**Tests:** pytest (~1,090) | **Adapter:** reads openMotor .ric files
 including all FMM grain types (Finocyl, Star, Moon, X, C, D, Custom)
 
 ## Quick start
