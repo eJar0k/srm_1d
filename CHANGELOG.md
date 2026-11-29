@@ -62,6 +62,8 @@ the main open problem.
   already-imported `motorlib` instead of searching the disk for a checkout.
   A packaged openMotor exe has no checkout, so the search failed and the
   transient solver silently did not load.
+- **Missing gas-transport error:** it now names the openMotor propellant-editor
+  fields to fill in, instead of only Python-side remedies.
 
 ### New features and options
 

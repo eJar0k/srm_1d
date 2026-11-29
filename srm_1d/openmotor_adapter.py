@@ -1113,13 +1113,16 @@ def convert_propellant(ric_propellant, gas_props=None):
         rep = _representative_ric_tab(ric_tabs)
         gas_props = _tab_transport(rep, variant)
         if gas_props is None:
+            label = variant.capitalize()
             raise ValueError(
-                f"Propellant {name!r}: {variant} gas transport "
-                f"(mu/k/Cp) is not provided in the .ric file (unset "
-                f"sentinel). Supply it by migrating the .ric with "
-                f"migrate_ric_transport (folds a .transport.yaml sibling), "
-                f"or pass gas_props={{'mu','k','Cp'}} explicitly. srm_1d "
-                f"does not fabricate transport properties."
+                f"Propellant {name!r} has no {variant} gas transport data, "
+                f"which the srm_1d transient solver needs. In openMotor's "
+                f"propellant editor, fill in Viscosity, {label} Conductivity "
+                f"and {label} Specific Heat (from RPA or CEA at 1000 psi), "
+                f"or choose a propellant that has them. From Python, migrate "
+                f"the .ric with migrate_ric_transport or pass "
+                f"gas_props={{'mu', 'k', 'Cp'}}. srm_1d does not make up "
+                f"transport properties."
             )
     mu = gas_props['mu']
     k_gas = gas_props['k']
