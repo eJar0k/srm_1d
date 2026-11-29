@@ -215,27 +215,22 @@ def _setup_openmotor_path():
     Locates openMotor by walking upward from this file (see
     `_find_openmotor_root`). Set `SRM1D_OPENMOTOR_PATH` env var to
     override.
+
+    When `motorlib` is already imported, srm_1d is running inside openMotor
+    (from source or a packaged exe), so it uses that copy and skips the
+    search. A packaged exe has no checkout on disk to find.
     """
     global _OPENMOTOR_PATH_CONFIGURED
     if _OPENMOTOR_PATH_CONFIGURED:
         return
 
-    om_root = _find_openmotor_root()
-    if om_root is None:
-        here = Path(__file__).resolve().parent
-        searched = [str(here)] + [str(p) for p in here.parents]
-        raise ImportError(
-            "openMotor checkout not found. Searched for "
-            "`openMotor/openMotor/motorlib/` under each of:\n  "
-            + "\n  ".join(searched)
-            + "\nClone it adjacent to this project:\n"
-            "    git clone https://github.com/reilleya/openMotor\n"
-            "Or set SRM1D_OPENMOTOR_PATH to the inner openMotor/openMotor/ dir."
-        )
-
-    om_str = str(om_root)
-    if om_str not in sys.path:
-        sys.path.insert(0, om_str)
+    om_root = None
+    if sys.modules.get('motorlib') is None:
+        om_root = _find_openmotor_root()
+        if om_root is not None:
+            om_str = str(om_root)
+            if om_str not in sys.path:
+                sys.path.insert(0, om_str)
 
     # Inject the Cython-replacement BEFORE mathlib tries to import it.
     _install_fake_find_perimeter_cy()
@@ -245,9 +240,20 @@ def _setup_openmotor_path():
         import motorlib  # noqa: F401
         import mathlib   # noqa: F401
     except ImportError as e:
+        if om_root is None and sys.modules.get('motorlib') is None:
+            here = Path(__file__).resolve().parent
+            searched = [str(here)] + [str(p) for p in here.parents]
+            raise ImportError(
+                "openMotor checkout not found. Searched for "
+                "`openMotor/openMotor/motorlib/` under each of:\n  "
+                + "\n  ".join(searched)
+                + "\nClone it adjacent to this project:\n"
+                "    git clone https://github.com/reilleya/openMotor\n"
+                "Or set SRM1D_OPENMOTOR_PATH to the inner openMotor/openMotor/ dir."
+            ) from e
         raise ImportError(
-            f"Found openMotor at {om_root}, but `import motorlib`/`import mathlib` "
-            f"failed: {e}\n"
+            f"Found openMotor at {om_root or 'the host app'}, but "
+            f"`import motorlib`/`import mathlib` failed: {e}\n"
             "Make sure scikit-fmm is installed: pip install scikit-fmm"
         ) from e
 

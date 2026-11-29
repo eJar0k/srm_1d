@@ -58,6 +58,10 @@ the main open problem.
   speed and bounded (no 5M-row floor). [history capacity, MEM1]
 - **GUI:** results frames are now 1 ms, and the station slider is linked to
   the frames.
+- **Packaged openMotor:** inside openMotor, srm_1d now uses openMotor's
+  already-imported `motorlib` instead of searching the disk for a checkout.
+  A packaged openMotor exe has no checkout, so the search failed and the
+  transient solver silently did not load.
 
 ### New features and options
 
