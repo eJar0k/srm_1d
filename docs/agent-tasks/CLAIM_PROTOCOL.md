@@ -11,3 +11,25 @@
 7. Agents must never claim a task in the other repository on behalf of their current repository. Cross-repository dependencies require separate claims.
 
 **Concurrency guarantee and limitation:** An exclusive remote ref creation can serialize competing agents even if they start seconds apart, provided the GitHub API truly uses create-only semantics. Comments, labels, and issue assignment are visible status signals, **not atomic locks**. The protocol prevents simultaneous task ownership; it does not by itself solve abandoned locks, offline work, or permissions failures. Coordinate recovery explicitly.
+
+## Administrative lifecycle and reconciliation
+
+The existing exclusive ref remains the lock. These administrative status labels do not change acquisition or verification, authorize technical activity, or permit automated state transitions.
+
+| Status | Meaning | Lock |
+|---|---|---|
+| AVAILABLE | No active lock; other eligibility checks still apply | None |
+| RESERVED | Acquisition independently verified | Retain |
+| IN_PROGRESS | Holder reports authorized activity | Retain |
+| BLOCKED | Unresolved blocker | Retain |
+| SUSPENDED | Intentional pause | Retain |
+| READY_FOR_REVIEW | Awaiting applicable review | Retain |
+| ABANDONED | Holder reports work has ceased | Retain pending owner reconciliation |
+| COMPLETED | Acceptance separately verified | Retain pending owner reconciliation |
+| RELEASED | Owner verified actual release | None |
+
+READY FOR REVIEW and READY_FOR_REVIEW are equivalent reporting labels. A topic change, suspension or status comment cannot transfer ownership, expand scope, authorize a second active task or release a lock. An open competing PR is a coordination blocker. A closed PR is historical evidence; its disposition and dependencies still require review. Partial submissions must disclose remaining acceptance criteria and must not be represented as completion.
+
+Distinguish claim anchor, actual implementation base and PR review target in records. Report discrepancies; do not infer valid ownership from a mismatch.
+
+Owner reconciliation records must preserve the original acquisition, authenticated actor, descriptive label, reference, commits, branch and PR history, reason for disposition, local/session state or its unknown status, owner authorization, and independent verification of the result. Retain the lock if cessation or ownership is unknown pending human risk review. Do not represent an authorized release as completed before verification. No automatic expiry, release, reassignment, takeover or fencing is introduced.
