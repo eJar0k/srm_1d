@@ -2,6 +2,14 @@
 
 Status: **agent-selected and agent-claimed tasks with human-reviewed merges**. No unattended merging, automatic reassignment, automatic claim release, or privileged administration. Agents may choose, acquire and implement their own eligible tasks after credential setup.
 
+## Administrative governance
+
+Apply the operating boundaries and workspace preservation requirements in [AGENTS.md](../../AGENTS.md) and the administrative claim lifecycle in [CLAIM_PROTOCOL.md](CLAIM_PROTOCOL.md). General administrative discussion does not alter claim ownership; a suspended or abandoned task does not free its lock. Preserve original records and workspaces pending authorized reconciliation.
+
+For this repository retain explicit owner approval of each PR and independent review for both development integration and stable promotion pending a separate recorded policy decision. No agent may self-approve, self-merge, or exercise administrative bypass. The governance revision does not change rulesets or credential permissions and does not authorize any technical work.
+
+Identity separation, fencing, and lifecycle enforcement remain unverified. Any separate security review shall use inert synthetic material, preserve existing protections, document evidence and distinguish not-run, pass, fail and inconclusive. No experiments on active development claims, unattended recovery, reassignment or unattended merging are authorized.
+
 ## Permissions and responsibility
 
 - An agent with its own authorized, **non-admin** GitHub identity dispatches `Request exclusive task claim` on the **trusted default branch** (openMotor: `staging`; SRM1D: `main`). **Human intervention is not required for task selection or claim dispatch.** The agent identity must have Actions: write to trigger the workflow; see [self-assignment instructions](AGENT_SELF_ASSIGNMENT.md).

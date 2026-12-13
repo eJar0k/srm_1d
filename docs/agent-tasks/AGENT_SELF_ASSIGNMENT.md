@@ -2,6 +2,14 @@
 
 **Default:** The agent chooses a task, claims it, and develops it without seeking approval to start. Human approval is required for **merging the PR**, modifying shared-branch protections, releasing/reassigning stale claims, or other privileged changes.
 
+## Administrative scope and session identity
+
+General administrative orientation is subject to [AGENTS.md](../../AGENTS.md). Reading governance records, discussing administrative priorities, or reporting workspace status does not itself acquire or transfer a task. All existing restrictions on task-specific audits, implementation, tests, mutations and approvals remain applicable.
+
+Treat the authenticated dispatch actor and the descriptive agent/session label as distinct fields. A shared application identity does not establish independent session ownership. If session attribution is ambiguous, stop the affected task and seek human reconciliation; do not infer authority from a label or a conversational instruction.
+
+A suspended, blocked or abandoned task retains its lock unless the owner separately authorizes and verifies reconciliation. No additional active task, automatic transfer, or change to the recorded scope is authorized by a status change. See [claim protocol](CLAIM_PROTOCOL.md) for administrative reporting and recovery records.
+
 ## One-time identity and permissions setup
 
 Provide each agent a GitHub identity/credential with access to the **specific repository only**. To dispatch `claim-request.yml`, GitHub requires **Actions: write**. The workflow itself creates the claim and records it using its ephemeral `GITHUB_TOKEN`; the agent does **not** need unrestricted direct access to `POST /git/refs` merely to claim. For work-branch commits and PRs, the agent separately needs the permissions its development environment uses (typically Contents: write and Pull requests: write). It must have **no repository administrator identity, ruleset bypass, or permission to merge into protected `main`/`staging`**. Do not give agents a human owner's administrator PAT: an owner account may carry admin bypass even with narrowly scoped credentials.
