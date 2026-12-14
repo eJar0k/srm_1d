@@ -52,7 +52,7 @@
         {
           "role": "measurement_source",
           "path": "srm_1d/plotting.py",
-          "sha256": "9afb6540ddb2e6bbe16dfdbf3ab3dbd507bd9d16bd4abb9b06b866c4b5133510"
+          "sha256": "679559b286e7e6db9c2163c2ece1e8ed141676a624789f77556386055a67eb11"
         }
       ],
       "measurement": {
@@ -73,7 +73,7 @@
         "manual_time_alignment",
         "no_independent_burn_rate"
       ],
-      "notes": "Headless example executed twice. Solver metrics repeated at reported precision; no experimental error metric was emitted."
+      "notes": "Headless example executed twice. Solver metrics repeated at reported precision; no experimental error metric was emitted. Source-integrity digest for srm_1d/plotting.py refreshed on 2026-12-14 for REF-01 (#47) commit 084472e (prior sha256 9afb6540ddb2e6bbe16dfdbf3ab3dbd507bd9d16bd4abb9b06b866c4b5133510 at dev b55dd9c); HASEGAWA_MOTOR_A_EXPERIMENTAL unchanged and no new physical validation claimed."
     },
     {
       "id": "zerox",
