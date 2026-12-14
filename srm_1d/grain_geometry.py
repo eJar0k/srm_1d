@@ -235,7 +235,14 @@ class MotorGeometry:
         their shared faces are automatically inhibited. This assumes
         bonded propellant at the interface.
         """
-        N = self.N_cells
+        if isinstance(self.N_cells, bool) or not isinstance(self.N_cells, (int, np.integer)) or int(self.N_cells) < 1:
+            raise ValueError(f"N_cells must be a positive integer; got {self.N_cells}")
+        if not np.isfinite(self.L_motor) or self.L_motor <= 0.0:
+            raise ValueError(f"L_motor must be finite and positive; got {self.L_motor}")
+        if not np.isfinite(self.D_outer) or self.D_outer <= 0.0:
+            raise ValueError(f"D_outer must be finite and positive; got {self.D_outer}")
+
+        N = int(self.N_cells)
         dx = self.dx
         x_centers = np.linspace(dx / 2, self.L_motor - dx / 2, N)
         N_seg = len(self.segments)
@@ -1026,6 +1033,55 @@ def build_snapped_geometry(segments_spec: list[dict], D_outer: float, target_pro
     target_propellant_cells : int
         Desired number of cells to represent the propellant mass.
     """
+    if not segments_spec:
+        raise ValueError("segments_spec must contain at least one segment")
+    if not np.isfinite(D_outer) or D_outer <= 0.0:
+        raise ValueError(f"D_outer must be finite and positive; got {D_outer}")
+    if (
+        isinstance(target_propellant_cells, bool)
+        or not isinstance(target_propellant_cells, (int, np.integer))
+        or int(target_propellant_cells) < 1
+    ):
+        raise ValueError(
+            f"target_propellant_cells must be a positive integer; got {target_propellant_cells}"
+        )
+    target_propellant_cells = int(target_propellant_cells)
+
+    for idx, spec in enumerate(segments_spec):
+        if 'length' not in spec:
+            raise KeyError(f"segment {idx} spec missing required 'length'")
+        seg_len = spec['length']
+        if not np.isfinite(seg_len) or seg_len <= 0.0:
+            raise ValueError(
+                f"segment {idx}: length must be finite and positive; got {seg_len}"
+            )
+        raw_gap = spec.get('gap_after', 0.0)
+        if not np.isfinite(raw_gap) or raw_gap < 0.0:
+            raise ValueError(
+                f"segment {idx}: gap_after must be finite and nonnegative; got {raw_gap}"
+            )
+        is_fmm_spec = (
+            spec.get('taper', None) is not None
+            or spec.get('fmm_table', None) is not None
+        )
+        if not is_fmm_spec:
+            if spec.get('D_bore_fwd', None) is None:
+                raise KeyError("segment spec missing required 'D_bore_fwd'")
+            d_fwd = spec['D_bore_fwd']
+            d_aft = spec.get('D_bore_aft', d_fwd)
+            if d_aft is None:
+                d_aft = d_fwd
+            if not np.isfinite(d_fwd) or d_fwd <= 0.0 or d_fwd > D_outer:
+                raise ValueError(
+                    f"segment {idx}: D_bore_fwd must be finite and in (0, D_outer]; "
+                    f"got {d_fwd} with D_outer={D_outer}"
+                )
+            if not np.isfinite(d_aft) or d_aft <= 0.0 or d_aft > D_outer:
+                raise ValueError(
+                    f"segment {idx}: D_bore_aft must be finite and in (0, D_outer]; "
+                    f"got {d_aft} with D_outer={D_outer}"
+                )
+
     # 1. Sum total pure propellant length
     L_prop_total = sum(spec['length'] for spec in segments_spec)
     
