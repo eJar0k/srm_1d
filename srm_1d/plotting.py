@@ -43,6 +43,27 @@ except ImportError:
     HAS_MATPLOTLIB = False
 
 
+def _finish_figure(
+    fig,
+    *,
+    suptitle=None,
+    suptitle_fontsize=14,
+    suptitle_fontweight=None,
+    apply_layout=True,
+    save_path=None,
+):
+    """Apply optional figure suptitle, tight layout, and save_figure export."""
+    if suptitle is not None:
+        suptitle_kwargs = {'fontsize': suptitle_fontsize}
+        if suptitle_fontweight is not None:
+            suptitle_kwargs['fontweight'] = suptitle_fontweight
+        fig.suptitle(suptitle, **suptitle_kwargs)
+    if apply_layout:
+        plt.tight_layout()
+    if save_path:
+        save_figure(fig, save_path)
+
+
 # ================================================================
 # Generic, unit-aware channel plotting (v0.8.0 Phase 2)
 # ================================================================
@@ -153,10 +174,7 @@ def plot_channels(result, names, *, display_units=None, time_name='time',
             axarr[0].set_title(title, fontsize=14)
         result_axes = axarr
 
-    if own_fig:
-        plt.tight_layout()
-    if save_path:
-        save_figure(fig, save_path)
+    _finish_figure(fig, apply_layout=own_fig, save_path=save_path)
     return fig, result_axes
 
 
@@ -431,10 +449,7 @@ def plot_pressure(result, title="Head-End Pressure",
     ax.set_ylim(bottom=0)
     ax.set_xlim(left=0)
 
-    if own_fig:
-        plt.tight_layout()
-    if save_path:
-        save_figure(fig, save_path)
+    _finish_figure(fig, apply_layout=own_fig, save_path=save_path)
 
     return fig, ax
 
@@ -641,11 +656,7 @@ def plot_flow_snapshot(result, t_target=None, snap_index=None,
     axes[2, 1].set_title('Port Diameter')
     axes[2, 1].grid(True, alpha=0.3)
 
-    fig.suptitle(title, fontsize=14)
-    plt.tight_layout()
-
-    if save_path:
-        save_figure(fig, save_path)
+    _finish_figure(fig, suptitle=title, suptitle_fontsize=14, save_path=save_path)
 
     return fig, axes
 
@@ -783,11 +794,7 @@ def plot_flow_snapshots(result, t_targets, fields=('P', 'Mach', 'u', 'T'),
     if title is None:
         title = (f"Flow Snapshots — "
                  f"{n_rows} time slice{'s' if n_rows > 1 else ''}")
-    fig.suptitle(title, fontsize=13)
-    plt.tight_layout()
-
-    if save_path:
-        save_figure(fig, save_path)
+    _finish_figure(fig, suptitle=title, suptitle_fontsize=13, save_path=save_path)
 
     return fig, axes
 
@@ -908,11 +915,7 @@ def plot_field_heatmap(result, fields=('P', 'u', 'T', 'is_burning'),
 
     if title is None:
         title = "Field Heatmap (x vs t)"
-    fig.suptitle(title, fontsize=13)
-    plt.tight_layout()
-
-    if save_path:
-        save_figure(fig, save_path)
+    _finish_figure(fig, suptitle=title, suptitle_fontsize=13, save_path=save_path)
 
     return fig, axes
 
@@ -1009,11 +1012,10 @@ def plot_summary(result, performance=None, experimental=None,
             a.text(0.5, 0.5, 'No snapshots', ha='center', va='center',
                    transform=a.transAxes, fontsize=14, color='gray')
 
-    fig.suptitle(title, fontsize=14, fontweight='bold')
-    plt.tight_layout()
-
-    if save_path:
-        save_figure(fig, save_path)
+    _finish_figure(
+        fig, suptitle=title, suptitle_fontsize=14,
+        suptitle_fontweight='bold', save_path=save_path,
+    )
 
     return fig, axes
 
@@ -1095,10 +1097,7 @@ def plot_comparison(result, perf=None, reference=None,
 
     axes[-1].set_xlabel('Time [s]', fontsize=12)
     axes[-1].set_xlim(left=0)
-    plt.tight_layout()
-
-    if save_path:
-        save_figure(fig, save_path)
+    _finish_figure(fig, save_path=save_path)
 
     return fig, axes
 
@@ -1159,10 +1158,6 @@ def plot_grain_regression(grain_metrics, geo, title="Per-Grain Regression",
     axes[1].grid(True, alpha=0.3)
     axes[1].set_ylim(bottom=0)
 
-    fig.suptitle(title, fontsize=14)
-    plt.tight_layout()
-
-    if save_path:
-        save_figure(fig, save_path)
+    _finish_figure(fig, suptitle=title, suptitle_fontsize=14, save_path=save_path)
 
     return fig, axes
