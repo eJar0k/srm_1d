@@ -40,8 +40,15 @@ Unsupported cases (explicit errors, never silent value changes):
 - Scales other than ``linear``/``log``/``auto`` (``auto`` means the
   Matplotlib default linear scale, i.e. unchanged behaviour).
   Symlog, categorical and datetime axes are not supported here.
-- 2-D data, error bars, markers styling and twin axes are out of
-  scope; this component only presents prepared 1-D series.
+- 2-D data, error bars and marker styling are out of scope; this
+  component only presents prepared 1-D series. PLOT-02 (#62) adds
+  reusable appearance presets (:class:`StylePreset`, incl. a
+  colorblind-safe palette), legend/label styling, validated figure
+  export (:func:`export_figure`) and secondary-axis parity with the
+  openMotor counterpart (openMotor_Ivan PLOT-01/02, PRs #27/#28).
+  ``plot_series(save_path=...)`` keeps the existing
+  ``run_artifacts.save_figure`` behaviour; ``export_figure`` is the
+  explicit validated export API.
 
 Usage::
 
@@ -62,8 +69,10 @@ Usage::
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Mapping, Optional, Sequence, Tuple, Union
+import os
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -75,9 +84,16 @@ except ImportError:  # pragma: no cover - exercised only without mpl
     HAS_MATPLOTLIB = False
 
 __all__ = [
+    "PRESETS",
     "AxisControls",
     "PresentationError",
+    "StylePreset",
     "apply_controls",
+    "apply_preset",
+    "apply_secondary_controls",
+    "available_presets",
+    "export_figure",
+    "get_preset",
     "plot_series",
     "resolve_series",
 ]
@@ -172,18 +188,26 @@ class AxisControls:
 
     xscale: str = "auto"
     yscale: str = "auto"
+    y2scale: str = "auto"
     xlim: Optional[Tuple[Optional[float], Optional[float]]] = None
     ylim: Optional[Tuple[Optional[float], Optional[float]]] = None
+    y2lim: Optional[Tuple[Optional[float], Optional[float]]] = None
     xlabel: Optional[str] = None
     ylabel: Optional[str] = None
+    y2label: Optional[str] = None
     title: Optional[str] = None
     grid: Optional[bool] = None  # None -> True (existing preset default)
     grid_alpha: float = 0.3
     xticks: Optional[Tuple[float, ...]] = None
     yticks: Optional[Tuple[float, ...]] = None
+    y2ticks: Optional[Tuple[float, ...]] = None
 
     def __post_init__(self):
-        for axis_label, scale in (("x", self.xscale), ("y", self.yscale)):
+        for axis_label, scale in (
+            ("x", self.xscale),
+            ("y", self.yscale),
+            ("y2", self.y2scale),
+        ):
             if scale not in _VALID_SCALES:
                 raise PresentationError(
                     f"{axis_label}scale must be one of {_VALID_SCALES}, "
@@ -202,10 +226,16 @@ class AxisControls:
             self, "ylim", _validate_limits(self.ylim, self.yscale, "y")
         )
         object.__setattr__(
+            self, "y2lim", _validate_limits(self.y2lim, self.y2scale, "y2")
+        )
+        object.__setattr__(
             self, "xticks", _validate_ticks(self.xticks, self.xscale, "x")
         )
         object.__setattr__(
             self, "yticks", _validate_ticks(self.yticks, self.yscale, "y")
+        )
+        object.__setattr__(
+            self, "y2ticks", _validate_ticks(self.y2ticks, self.y2scale, "y2")
         )
         if self.grid is not None and not isinstance(self.grid, bool):
             raise PresentationError(
@@ -335,32 +365,314 @@ def apply_controls(ax, controls=None, *, x_values=None, y_values=None,
     return ax
 
 
-def plot_series(series, x_name, y_name, *, controls=None, ax=None,
-                label=None, color=None, linewidth=None, save_path=None):
-    """Plot prepared generic series ``y_name`` vs ``x_name``.
+def apply_secondary_controls(ax2, controls=None, *, y2_values=None,
+                             y2_name=None):
+    """Apply secondary-axis controls (``y2scale``/``y2lim``/``y2label``/
+    ``y2ticks``) to a twin Axes created with ``ax.twinx()``. The grid
+    is a primary-axis property and is not re-applied here. Returns ax2.
+    """
+    if controls is None:
+        controls = AxisControls()
+    if y2_values is not None:
+        _check_log_values(
+            np.asarray(y2_values, dtype=float), controls.y2scale, "y2",
+            y2_name if y2_name is not None else "<y2>",
+        )
+    if controls.y2scale != "auto":
+        ax2.set_yscale(controls.y2scale)
+    if controls.y2ticks is not None:
+        ax2.set_yticks(controls.y2ticks)
+    if controls.y2lim is not None:
+        ax2.set_ylim(bottom=controls.y2lim[0], top=controls.y2lim[1])
+    if controls.y2label is not None:
+        ax2.set_ylabel(controls.y2label)
+    return ax2
+
+
+# ================================================================
+# PLOT-02: appearance presets, styling and figure export
+# ================================================================
+# Presets supply appearance defaults only. Precedence in plot_series:
+# explicit AxisControls / line kwargs > preset > built-in defaults
+# (the PLOT-01 behaviour). The "default" preset is a no-op identical
+# to passing no preset, so existing callers are unchanged.
+
+_LEGEND_LOCS = (
+    "best", "upper right", "upper left", "lower left", "lower right",
+    "right", "center left", "center right", "lower center",
+    "upper center", "center",
+)
+
+# Okabe–Ito palette: distinguishable under common color-vision
+# deficiencies (Okabe & Ito, 2008); series identity is never carried
+# by colour alone in the demo (twin series is also dashed).
+_COLORBLIND_COLORS = (
+    "#E69F00", "#56B4E9", "#009E73", "#F0E442",
+    "#0072B2", "#D55E00", "#CC79A7", "#000000",
+)
+
+
+def _validate_positive(name, value):
+    if value is None:
+        return None
+    number = float(value)
+    if not np.isfinite(number) or number <= 0:
+        raise PresentationError(
+            f"{name} must be a positive finite number or None, got "
+            f"{value!r}."
+        )
+    return number
+
+
+def _validate_alpha(name, value):
+    if value is None:
+        return None
+    number = float(value)
+    if not np.isfinite(number) or not 0.0 <= number <= 1.0:
+        raise PresentationError(
+            f"{name} must be in [0, 1] or None, got {value!r}."
+        )
+    return number
+
+
+@dataclass(frozen=True)
+class StylePreset:
+    """Reusable appearance preset. Every field defaults to ``None``,
+    meaning "leave the current Matplotlib / PLOT-01 default alone".
+    """
+
+    name: str = "custom"
+    grid: Optional[bool] = None
+    grid_alpha: Optional[float] = None
+    label_fontsize: Optional[float] = None
+    title_fontsize: Optional[float] = None
+    tick_labelsize: Optional[float] = None
+    legend_loc: Optional[str] = None
+    legend_fontsize: Optional[float] = None
+    legend_framealpha: Optional[float] = None
+    linewidth: Optional[float] = None
+    colors: Optional[Tuple[str, ...]] = None
+    spines: Optional[bool] = None  # False hides top/right spines
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise PresentationError(
+                f"preset name must be a non-empty string, got "
+                f"{self.name!r}."
+            )
+        object.__setattr__(self, "grid_alpha",
+                           _validate_alpha("grid_alpha", self.grid_alpha))
+        object.__setattr__(
+            self, "legend_framealpha",
+            _validate_alpha("legend_framealpha", self.legend_framealpha))
+        for field_name in ("label_fontsize", "title_fontsize",
+                           "tick_labelsize", "legend_fontsize",
+                           "linewidth"):
+            object.__setattr__(
+                self, field_name,
+                _validate_positive(field_name, getattr(self, field_name)))
+        if self.legend_loc is not None and self.legend_loc not in _LEGEND_LOCS:
+            raise PresentationError(
+                f"legend_loc must be one of {_LEGEND_LOCS} or None, "
+                f"got {self.legend_loc!r}."
+            )
+        if self.grid is not None and not isinstance(self.grid, bool):
+            raise PresentationError(
+                f"grid must be True, False or None, got {self.grid!r}."
+            )
+        if self.spines is not None and not isinstance(self.spines, bool):
+            raise PresentationError(
+                f"spines must be True, False or None, got {self.spines!r}."
+            )
+        if self.colors is not None:
+            colors = tuple(str(c) for c in self.colors)
+            if not colors or any(not c for c in colors):
+                raise PresentationError(
+                    f"colors must be a non-empty sequence of color "
+                    f"strings or None, got {self.colors!r}."
+                )
+            object.__setattr__(self, "colors", colors)
+
+
+PRESETS = {
+    "default": StylePreset(name="default"),
+    "presentation": StylePreset(
+        name="presentation", label_fontsize=14.0, title_fontsize=16.0,
+        tick_labelsize=12.0, legend_fontsize=12.0, linewidth=2.5,
+    ),
+    "print": StylePreset(
+        name="print", grid=False, label_fontsize=11.0,
+        title_fontsize=12.0, tick_labelsize=10.0, legend_fontsize=10.0,
+        linewidth=1.5,
+    ),
+    "colorblind": StylePreset(
+        name="colorblind", colors=_COLORBLIND_COLORS,
+        label_fontsize=12.0, tick_labelsize=11.0, legend_fontsize=11.0,
+        linewidth=2.0,
+    ),
+    "minimal": StylePreset(
+        name="minimal", grid=False, spines=False, tick_labelsize=10.0,
+    ),
+}
+
+
+def available_presets():
+    """Return the sorted tuple of registered preset names."""
+    return tuple(sorted(PRESETS))
+
+
+def get_preset(name):
+    """Resolve a preset name (or pass through a StylePreset)."""
+    if isinstance(name, StylePreset):
+        return name
+    if name in PRESETS:
+        return PRESETS[name]
+    raise PresentationError(
+        f"Unknown preset {name!r}; available presets: "
+        f"{', '.join(available_presets())}."
+    )
+
+
+def apply_preset(ax, preset, *, include_grid=True):
+    """Apply appearance settings from a preset (name or StylePreset).
+
+    Affects the axes' fonts, tick label sizes, spines, grid (unless
+    ``include_grid=False``, used by :func:`plot_series` where merged
+    AxisControls own the grid), the colour cycle for subsequently
+    plotted lines, and an existing legend's fontsize/framealpha
+    (``legend_loc`` applies when :func:`plot_series` creates the
+    legend). Returns the Axes.
+    """
+    preset = get_preset(preset)
+    if preset.colors is not None:
+        ax.set_prop_cycle(color=list(preset.colors))
+    if preset.label_fontsize is not None:
+        ax.xaxis.label.set_fontsize(preset.label_fontsize)
+        ax.yaxis.label.set_fontsize(preset.label_fontsize)
+    if preset.title_fontsize is not None:
+        ax.title.set_fontsize(preset.title_fontsize)
+    if preset.tick_labelsize is not None:
+        ax.tick_params(axis="both", labelsize=preset.tick_labelsize)
+    if preset.spines is not None:
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(preset.spines)
+    if include_grid and preset.grid is not None:
+        if preset.grid:
+            ax.grid(True, alpha=float(
+                0.3 if preset.grid_alpha is None else preset.grid_alpha))
+        else:
+            ax.grid(False)
+    legend = ax.get_legend()
+    if legend is not None:
+        if preset.legend_fontsize is not None:
+            for text in legend.get_texts():
+                text.set_fontsize(preset.legend_fontsize)
+        if preset.legend_framealpha is not None:
+            legend.get_frame().set_alpha(preset.legend_framealpha)
+        # legend_loc is a creation-time property in Matplotlib; it is
+        # applied by plot_series when it draws the legend and is not
+        # retrofitted onto an existing legend here.
+    return ax
+
+
+_EXPORT_FORMATS = ("png", "svg", "pdf")
+
+
+def export_figure(fig, path, *, format=None, dpi=None, bbox_inches=None):
+    """Export a figure to ``path`` with validated format/dpi/bbox.
+
+    Format is inferred from the extension (``.png``/``.svg``/``.pdf``)
+    unless ``format`` is given; a conflicting explicit format is an
+    error, never a silent override. Parent directories are created.
+    Returns the :class:`pathlib.Path` written. This is generic
+    standalone export only; existing preset exports
+    (``run_artifacts.save_figure`` callers) are unchanged.
+    """
+    target = Path(path)
+    suffix = target.suffix.lower().lstrip(".")
+    if format is not None:
+        fmt = str(format).lower().lstrip(".")
+        if fmt not in _EXPORT_FORMATS:
+            raise PresentationError(
+                f"export format must be one of {_EXPORT_FORMATS}, got "
+                f"{format!r}."
+            )
+        if suffix and suffix != fmt:
+            raise PresentationError(
+                f"export format {fmt!r} conflicts with path extension "
+                f"{suffix!r} ({target}); refusing to silently choose."
+            )
+    elif suffix in _EXPORT_FORMATS:
+        fmt = suffix
+    else:
+        raise PresentationError(
+            f"cannot infer export format from {target}; supported "
+            f"extensions: {', '.join(_EXPORT_FORMATS)}. Pass "
+            f"format= explicitly."
+        )
+    if dpi is not None:
+        dpi_value = float(dpi)
+        if not np.isfinite(dpi_value) or dpi_value <= 0:
+            raise PresentationError(
+                f"dpi must be a positive finite number or None, got "
+                f"{dpi!r}."
+            )
+        dpi = dpi_value
+    if bbox_inches is not None and bbox_inches != "tight":
+        raise PresentationError(
+            f"bbox_inches must be None or 'tight', got {bbox_inches!r}."
+        )
+    if target.parent and str(target.parent) not in ("", "."):
+        os.makedirs(target.parent, exist_ok=True)
+    fig.savefig(target, format=fmt, dpi=dpi, bbox_inches=bbox_inches)
+    return target
+
+
+def plot_series(series, x_name, y_name, *, y2_name=None, controls=None,
+                preset=None, ax=None, label=None, y2_label=None,
+                color=None, linewidth=None, y2_color=None,
+                y2_linewidth=None, save_path=None):
+    """Plot prepared generic series ``y_name`` vs ``x_name``, optionally
+    with one secondary series ``y2_name`` on a twin axis.
 
     Parameters
     ----------
     series : mapping of str -> 1-D numeric sequence
         Already-prepared data. Never mutated.
     x_name, y_name : str or sequence of str
-        Horizontal series name and vertical series name(s). Multiple
-        y series are overlaid on one Axes with a legend.
+        Horizontal series name and primary vertical series name(s).
+        Multiple y series are overlaid on the primary Axes.
+    y2_name : str, optional
+        Single secondary series plotted (dashed by convention, as in
+        the openMotor counterpart) on ``ax.twinx()``.
     controls : AxisControls, optional
         Defaults preserve existing preset behaviour (linear, automatic
         limits/ticks, grid on alpha 0.3, labels from the series names).
+    preset : str or StylePreset, optional
+        Appearance preset (PLOT-02; see :data:`PRESETS`). Explicit
+        ``controls``/line kwargs take precedence over the preset;
+        preset grid settings are used only where the corresponding
+        AxisControls field is unset (``grid=None``) or still at its
+        0.3 default (``grid_alpha``). ``None`` = PLOT-01 behaviour.
     ax : matplotlib Axes, optional
-        Draw here instead of creating a figure.
-    label, color, linewidth : optional
-        Line styling. ``label`` applies to a single y series (or a
-        mapping name->label for several).
+        Draw here instead of creating a figure. The twin axis, if
+        requested, is created from this Axes.
+    label, y2_label : str or mapping, optional
+        Legend label(s) for the primary / secondary series; series
+        names are used for secondary and multi-series primary plots.
+    color, linewidth, y2_color, y2_linewidth : optional
+        Line styling for the primary / secondary series.
     save_path : str, optional
-        Save via ``srm_1d.run_artifacts.save_figure``.
+        Save via ``srm_1d.run_artifacts.save_figure`` (unchanged
+        PLOT-01 behaviour; use :func:`export_figure` for validated
+        format/dpi/bbox export).
 
     Returns
     -------
-    (fig, ax). Raises :class:`PresentationError` (a ``ValueError``)
-    before drawing anything when inputs/controls are incompatible.
+    (fig, ax), or (fig, ax, ax2) when ``y2_name`` is given (ax2 is
+    the twin Axes). The two-value return preserves PLOT-01 callers.
+    Raises :class:`PresentationError` (a ``ValueError``) before
+    drawing anything when inputs/controls are incompatible.
     """
     if not HAS_MATPLOTLIB:  # pragma: no cover - without matplotlib
         raise PresentationError(
@@ -374,9 +686,15 @@ def plot_series(series, x_name, y_name, *, controls=None, ax=None,
         single_y = False
     if not y_names:
         raise PresentationError("y_name must name at least one series.")
+    if y2_name is not None and not isinstance(y2_name, str):
+        raise PresentationError(
+            f"y2_name must be a single series name or None, got "
+            f"{y2_name!r}; only one secondary series is supported."
+        )
 
     if controls is None:
         controls = AxisControls()
+    resolved_preset = get_preset(preset) if preset is not None else None
 
     # Validate everything before creating/drawing on any Axes, so a
     # rejected call leaves no partial figure behind.
@@ -385,9 +703,20 @@ def plot_series(series, x_name, y_name, *, controls=None, ax=None,
     for name in y_names:
         _, y = resolve_series(series, x_name, name)
         y_arrays.append(y)
+    y2_array = None
+    if y2_name is not None:
+        y2_array = _as_series_array(series, y2_name, "y2")
+        if y2_array.shape != x.shape:
+            raise PresentationError(
+                f"Incompatible series: x series {x_name!r} has length "
+                f"{x.size} but y2 series {y2_name!r} has length "
+                f"{y2_array.size}; both must have the same length."
+            )
     _check_log_values(x, controls.xscale, "x", x_name)
     for name, y in zip(y_names, y_arrays):
         _check_log_values(y, controls.yscale, "y", name)
+    if y2_array is not None:
+        _check_log_values(y2_array, controls.y2scale, "y2", y2_name)
 
     own_fig = ax is None
     if own_fig:
@@ -395,12 +724,24 @@ def plot_series(series, x_name, y_name, *, controls=None, ax=None,
     else:
         fig = ax.get_figure()
 
+    if resolved_preset is not None and resolved_preset.colors is not None:
+        # Colour cycle only: explicit per-line colours still win.
+        ax.set_prop_cycle(color=list(resolved_preset.colors))
+    effective_linewidth = linewidth
+    if effective_linewidth is None and resolved_preset is not None:
+        effective_linewidth = resolved_preset.linewidth
+    effective_y2_linewidth = y2_linewidth
+    if effective_y2_linewidth is None and resolved_preset is not None:
+        effective_y2_linewidth = resolved_preset.linewidth
+
     labels = {}
     if isinstance(label, Mapping):
         labels = dict(label)
     for i, (name, y) in enumerate(zip(y_names, y_arrays)):
         line_label = labels.get(name)
-        if line_label is None and not single_y:
+        if line_label is None and (not single_y or y2_name is not None):
+            # Multi-series plots, and plots with a secondary series
+            # (combined legend), label lines by series name.
             line_label = name
         if line_label is None and label and not isinstance(label, Mapping):
             line_label = label
@@ -410,12 +751,52 @@ def plot_series(series, x_name, y_name, *, controls=None, ax=None,
         if color is not None:
             kwargs["color"] = color if single_y else list(color)[i] \
                 if isinstance(color, Sequence) and not isinstance(color, str) else color
-        if linewidth is not None:
-            kwargs["linewidth"] = linewidth
+        if effective_linewidth is not None:
+            kwargs["linewidth"] = effective_linewidth
         ax.plot(x, y, **kwargs)
 
-    if not single_y:
-        ax.legend(loc="best")
+    ax2 = None
+    handles = list(ax.get_legend_handles_labels()[0])
+    legend_labels = list(ax.get_legend_handles_labels()[1])
+    if y2_array is not None:
+        ax2 = ax.twinx()
+        y2_kwargs = {"linestyle": "--", "label": y2_label or y2_name}
+        if y2_color is not None:
+            y2_kwargs["color"] = y2_color
+        if effective_y2_linewidth is not None:
+            y2_kwargs["linewidth"] = effective_y2_linewidth
+        ax2.plot(x, y2_array, **y2_kwargs)
+        handles.extend(ax2.get_legend_handles_labels()[0])
+        legend_labels.extend(ax2.get_legend_handles_labels()[1])
+
+    if not single_y or ax2 is not None:
+        # Draw on the primary Axes; include twin handles when present.
+        legend_kwargs = {"loc": "best"}
+        if resolved_preset is not None:
+            if resolved_preset.legend_loc is not None:
+                legend_kwargs["loc"] = resolved_preset.legend_loc
+            if resolved_preset.legend_fontsize is not None:
+                legend_kwargs["fontsize"] = resolved_preset.legend_fontsize
+            if resolved_preset.legend_framealpha is not None:
+                legend_kwargs["framealpha"] = resolved_preset.legend_framealpha
+        ax.legend(handles, legend_labels, **legend_kwargs)
+
+    # Preset grid settings fill only unset AxisControls fields:
+    # grid=None takes the preset grid; grid_alpha still at its 0.3
+    # default takes the preset alpha. Explicit controls always win.
+    if resolved_preset is not None and (
+        resolved_preset.grid is not None
+        or resolved_preset.grid_alpha is not None
+    ):
+        merged_grid = controls.grid
+        if merged_grid is None:
+            merged_grid = resolved_preset.grid
+        merged_alpha = controls.grid_alpha
+        if merged_alpha == 0.3 and resolved_preset.grid_alpha is not None:
+            merged_alpha = resolved_preset.grid_alpha
+        if merged_grid != controls.grid or merged_alpha != controls.grid_alpha:
+            controls = replace(controls, grid=merged_grid,
+                               grid_alpha=merged_alpha)
 
     # Labels default to the series names (unchanged preset behaviour:
     # xlabel is the horizontal coordinate, ylabel the vertical one).
@@ -423,18 +804,43 @@ def plot_series(series, x_name, y_name, *, controls=None, ax=None,
     if effective.xlabel is None or effective.ylabel is None:
         effective = AxisControls(
             xscale=controls.xscale, yscale=controls.yscale,
-            xlim=controls.xlim, ylim=controls.ylim,
+            y2scale=controls.y2scale,
+            xlim=controls.xlim, ylim=controls.ylim, y2lim=controls.y2lim,
             xlabel=controls.xlabel if controls.xlabel is not None else str(x_name),
             ylabel=controls.ylabel if controls.ylabel is not None else (
                 str(y_names[0]) if single_y else ""
             ),
+            y2label=controls.y2label,
             title=controls.title, grid=controls.grid,
             grid_alpha=controls.grid_alpha,
             xticks=controls.xticks, yticks=controls.yticks,
+            y2ticks=controls.y2ticks,
         )
     apply_controls(ax, effective, x_values=x, y_values=y_arrays,
                    x_name=str(x_name),
                    y_name=str(y_names[0]) if single_y else "<y series>")
+    if ax2 is not None:
+        if effective.y2label is None:
+            effective = AxisControls(
+                xscale=effective.xscale, yscale=effective.yscale,
+                y2scale=effective.y2scale,
+                xlim=effective.xlim, ylim=effective.ylim,
+                y2lim=effective.y2lim,
+                xlabel=effective.xlabel, ylabel=effective.ylabel,
+                y2label=str(y2_name),
+                title=effective.title, grid=effective.grid,
+                grid_alpha=effective.grid_alpha,
+                xticks=effective.xticks, yticks=effective.yticks,
+                y2ticks=effective.y2ticks,
+            )
+        apply_secondary_controls(ax2, effective, y2_values=y2_array,
+                                 y2_name=str(y2_name))
+
+    if resolved_preset is not None:
+        # Fonts/spines/legend restyle; grid already merged above.
+        apply_preset(ax, resolved_preset, include_grid=False)
+        if ax2 is not None:
+            apply_preset(ax2, resolved_preset, include_grid=False)
 
     if own_fig:
         fig.tight_layout()
@@ -442,4 +848,6 @@ def plot_series(series, x_name, y_name, *, controls=None, ax=None,
         from srm_1d.run_artifacts import save_figure
 
         save_figure(fig, save_path)
+    if ax2 is not None:
+        return fig, ax, ax2
     return fig, ax
