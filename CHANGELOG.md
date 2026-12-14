@@ -6,6 +6,24 @@ documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Issue #42 adaptive simulation termination**:
+  - Added physics-based initial duration estimator `estimate_simulation_duration`
+    (0-D equilibrium internal ballistics + blowdown margin) exported from
+    `srm_1d` and `srm_1d.simulation`.
+  - Replaced static `t_max=10.0` default in `run_simulation` with adaptive
+    termination (`t_max=None` default) supporting seamless, bit-for-bit
+    continuous automatic horizon & in-memory buffer extension up to a
+    configurable safety limit (`t_max_safety=600.0`, `max_extensions=10`,
+    `extension_factor=2.0`), while retaining explicit manual `t_max` override.
+  - Added structured termination classification (`TERMINATION_NAMES`,
+    `TERMINATION_CATEGORIES`, `summary['termination_category']`,
+    `summary['is_complete']`, `summary['incomplete_reason']`, and adaptive
+    extension provenance), NaN/Inf collapse detection (`code 4`), graceful
+    failed-ignition / stall termination (`code 6`), and explicit `UserWarning`
+    whenever returned results are incomplete.
+  - Added regression test suite in `tests/test_adaptive_termination.py`
+    covering short, extended/long, bit-for-bit continuity, nonconvergent, and
+    prematurely terminated runs.
 - **QA-01 (#17) property-based, metamorphic, and conservation test suite**:
   - Added deterministic seeded property-testing harness, shrinking engine, and
     bounded valid/invalid axial geometry and solver configuration generators in
