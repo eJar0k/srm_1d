@@ -102,7 +102,7 @@ def simulate_motor(motor, igniter_pyrogen=None, callback=None, **sim_overrides):
     from .openmotor_adapter import (
         ric_to_sim_args, build_pyrogen_chamber, load_pyrogen, load_igniter,
     )
-    from .simulation import run_simulation
+    from .simulation import run_simulation, estimate_simulation_duration
     from .nozzle import compute_motor_performance
 
     motor_dict = motor.getDict()
@@ -132,7 +132,14 @@ def simulate_motor(motor, igniter_pyrogen=None, callback=None, **sim_overrides):
     # traces jagged and eating the ignition transient. Target ~2000 frames over
     # the run (>= 5 ms) so the axial pressure tracks the full-resolution head
     # pressure. Short runs naturally get fewer frames.
-    t_max_eff = float(args.get('t_max', 10.0))
+    t_max_arg = args.get('t_max', None)
+    if t_max_arg is None:
+        t_max_eff = estimate_simulation_duration(
+            geo, prop, nozzle, args['pyrogen_chamber'],
+            P_ambient=args.get('P_ambient', 101325.0),
+        )
+    else:
+        t_max_eff = float(t_max_arg)
     args.setdefault('snapshot_interval', max(0.005, t_max_eff / 2000.0))
 
     if callback is None:
@@ -454,16 +461,28 @@ def _result_to_om_simresult(motor, result, perf, geo=None, prop=None):
     p_peak_mpa = float(summary.get('P_peak', 0.0) or 0.0) / 1.0e6
     canceled = term_code == 5
     collapsed = term_code == 4
+    stalled = term_code == 6
     no_ignition = (term_code == 0) and (p_peak_mpa < 0.3)
-    sr.success = not (canceled or collapsed or no_ignition)
+    sr.success = not (canceled or collapsed or stalled or no_ignition)
     if not sr.success and not canceled:
         from motorlib.simResult import SimAlert, SimAlertLevel, SimAlertType
-        why = ("the motor never ignited" if no_ignition
-               else "the solution collapsed")
+        if no_ignition:
+            why = "the motor never ignited"
+        elif stalled:
+            why = "the simulation stalled before physical completion"
+        else:
+            why = "the solution collapsed"
         sr.addAlert(SimAlert(
             SimAlertLevel.ERROR, SimAlertType.VALUE,
             "srm_1d: no usable trace -- {} (P_peak {:.2f} MPa). Check the "
             "igniter / propellant / geometry.".format(why, p_peak_mpa),
+            'srm_1d'))
+    elif sr.success and summary.get('is_complete') is False:
+        from motorlib.simResult import SimAlert, SimAlertLevel, SimAlertType
+        reason = summary.get('incomplete_reason') or summary.get('termination', 'incomplete')
+        sr.addAlert(SimAlert(
+            SimAlertLevel.WARNING, SimAlertType.VALUE,
+            "srm_1d: returned results are incomplete ({})".format(reason),
             'srm_1d'))
 
     # v0.8.x station-viz: attach the per-station axial payload (capability-

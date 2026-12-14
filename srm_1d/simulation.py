@@ -19,6 +19,7 @@ Architecture:
 
 import os
 import time as clock
+import warnings
 
 import numpy as np
 
@@ -104,6 +105,55 @@ ZN_R_FLOOR = 1.0e-4
 _SPECIES_IGNITER = 0
 _SPECIES_PROPELLANT = 1
 _SPECIES_AMBIENT = 2
+
+# ================================================================
+# Termination classification & resumable loop state (Issue #42)
+# ================================================================
+TERMINATION_NAMES = {
+    0: "t_max reached",
+    1: "complete burnout",
+    2: "pressure cutoff",
+    3: "history array full",
+    4: "numerical collapse aborted",
+    5: "canceled by user",
+    6: "stalled / nonconvergent",
+}
+
+TERMINATION_CATEGORIES = {
+    0: "time_limit",
+    1: "normal_burnout",
+    2: "pressure_tailoff",
+    3: "capacity_limit",
+    4: "numerical_failure",
+    5: "canceled",
+    6: "nonconvergent",
+}
+
+_LS_INITIALIZED = 0
+_LS_T = 1
+_LS_STEP = 2
+_LS_HIST_IDX = 3
+_LS_SNAP_IDX = 4
+_LS_N_BURNING = 5
+_LS_N_IGNITED = 6
+_LS_MASS_PRODUCED = 7
+_LS_MASS_NOZZLE = 8
+_LS_FIRST_BT_TIME = 9
+_LS_LAST_SNAP_T = 10
+_LS_P_PEAK = 11
+_LS_D_THROAT = 12
+_LS_PYRO_INIT_MASS = 13
+_LS_PYRO_DONE = 14
+_LS_PYRO_PEAK_P = 15
+_LS_PYRO_DURATION = 16
+_LS_COLLAPSE_CONSEC = 17
+_LS_DT_SOURCE_CAP = 18
+_LS_A_MAX = 19
+_LS_X_FRONT = 20
+_LS_WEB_FRAC = 21
+_LS_FRONT_SEED_IDX = 22
+_LS_FRONT_DIRECTION = 23
+_N_LOOP_STATE = 24
 
 
 # ================================================================
@@ -1436,6 +1486,9 @@ def _run_time_loop(
     # --- v0.8.0 Phase 6: live progress / cooperative cancel ---
     progress_state,               # [2] float64: [0]=progress 0..1 (written),
                                   #              [1]=cancel flag (read; >0.5 aborts)
+    # --- Issue #42: resumable adaptive-horizon state ---
+    loop_state,                   # [_N_LOOP_STATE] float64 scalar loop state
+    enable_stall_check,           # bool — graceful abort on failed ignition in adaptive mode
 ):
     """
     The complete simulation time loop, compiled to native code.
@@ -1460,6 +1513,13 @@ def _run_time_loop(
     """
     PI = 3.141592653589793
 
+    # Keep references to the caller-provided state buffers so we can copy the
+    # latest post-PISO (rho, u, P, T) back on exit (PISO returns new arrays).
+    rho_buf = rho
+    u_buf = u
+    P_buf = P
+    T_buf = T
+
     # Numerical-collapse trip: any one of (dt < 1e-9 s, max Mach > 100,
     # max pressure > 1 GPa) for N consecutive steps aborts the loop with
     # termination_code = 4. Chamber Mach should not approach 1, so >100 is
@@ -1469,108 +1529,104 @@ def _run_time_loop(
     COLLAPSE_MACH_THRESHOLD = 100.0
     COLLAPSE_PRESSURE_THRESHOLD = 1.0e9
     COLLAPSE_CONSECUTIVE_STEPS = 3
-    collapse_consecutive = 0
-
-    # Source-aware CFL cap, refreshed once per step from the prior
-    # step's thermal_source. dt_max bootstrap (no constraint) until the
-    # first source assembly produces a real cap.
-    dt_source_cap = dt_max
     SOURCE_DT_FLOOR = 1.0e-8
 
-    t = 0.0
-    step = 0
-    n_burning = 0
-    n_ignited = 0
-    total_mass_produced = 0.0
-    total_mass_nozzle = 0.0
-    first_bt_time = -1.0
-    last_snapshot_t = -snapshot_interval
-    termination_code = 0
-    p_peak = 0.0  # v0.8.0: running max head pressure, for the taildown metric
-
-    D_throat = D_throat_init
-    A_throat = A_throat_init
-    pyrogen_initial_mass = plenum_state[0]
-    pyrogen_done = False
-    pyrogen_peak_P = 0.0
-    pyrogen_duration = 0.0
     solid_alpha = 0.0
     if k_solid > 0.0 and rho_propellant > 0.0 and Cps > 0.0:
         solid_alpha = k_solid / (rho_propellant * Cps)
 
-    # v0.7.4 Phase F: seed the flame-spread front from the igniter topology.
-    #   forward_plenum(0)/head_basket(1): seed at the head of the cartridge
-    #     range, spread fore→aft (front_direction +1).
-    #   aft_basket(2): seed at the aft of the cartridge range, spread
-    #     aft→fore (front_direction -1).
-    # x_front starts at the seed cell centre; it only advances once a cell
-    # is actually burning (induction lights the seed via pyrogen flux).
-    if topology_code == 2:
-        front_seed_idx = cart_i_end
-        front_direction = -1
-    else:
-        front_seed_idx = cart_i_start
-        front_direction = 1
-    if front_seed_idx < 0:
-        front_seed_idx = 0
-    elif front_seed_idx >= N:
-        front_seed_idx = N - 1
-    # v0.7.4 Phase F: snap the seed to the first GRAIN cell in the
-    # propagation direction. A head_basket cartridge often sits in a
-    # non-grain head cavity (cart_i_start maps to the motor head, but the
-    # grain starts a few cells aft); without this snap the seed + cartridge
-    # cells are all non-grain, nothing can ignite, and the front never
-    # starts (the whole grain stays gated). forward_plenum is unaffected —
-    # its DeMar head-cell exemption already lights the real grain cell.
-    if front_direction > 0:
-        for i in range(front_seed_idx, N):
-            if is_grain[i]:
-                front_seed_idx = i
-                break
-    else:
-        for i in range(front_seed_idx, -1, -1):
-            if is_grain[i]:
-                front_seed_idx = i
-                break
-    x_front = x_centers[front_seed_idx]
-    for i in range(N):
-        ignitable[i] = True  # default exposed; gate active only when enabled
-
-    # v0.7.1: workspace for pre-PISO density snapshot. Used by
-    # _advect_species after PISO updates rho in-place. Face areas are
-    # computed inline inside the advection kernel from the per-step
-    # A_port to handle regression-driven area evolution.
     S_species_local = Y_species.shape[1]
     rho_pre_step = np.zeros(N)
+    termination_code = 0
 
-    # v0.7.1 Phase 3: seed the per-cell mixture arrays from the initial Y
-    # so the first PISO call sees consistent thermo before the post-PISO
-    # _refresh_mixture_arrays runs. Also seed T_ceiling_arr (a constant
-    # array under the current relaxed ceiling formula; refreshed each
-    # step in case species_params ever becomes time-varying).
-    _refresh_mixture_arrays(
-        Y_species, species_params_arr,
-        gamma_mix_arr, Cp_mix_arr, R_mix_arr, M_mix_arr, N,
-    )
-    _compute_T_ceiling_arr(
-        Y_species, species_params_arr, T_ceiling_arr, N, T_initial_gas,
-    )
+    if loop_state[_LS_INITIALIZED] < 0.5:
+        collapse_consecutive = 0
+        dt_source_cap = dt_max
+        t = 0.0
+        step = 0
+        n_burning = 0
+        n_ignited = 0
+        total_mass_produced = 0.0
+        total_mass_nozzle = 0.0
+        first_bt_time = -1.0
+        last_snapshot_t = -snapshot_interval
+        p_peak = 0.0
 
-    # Initial a_max for CFL — use the hottest local sound speed across
-    # cells (per-cell γ·R varies once species advect).
-    a_max = 0.0
-    for i in range(N):
-        a_local_init = (gamma_mix_arr[i] * R_mix_arr[i] * T[i]) ** 0.5
-        if a_local_init > a_max:
-            a_max = a_local_init
+        D_throat = D_throat_init
+        A_throat = A_throat_init
+        pyrogen_initial_mass = plenum_state[0]
+        pyrogen_done = False
+        pyrogen_peak_P = 0.0
+        pyrogen_duration = 0.0
 
-    hist_idx = 0
-    snap_idx = 0
+        if topology_code == 2:
+            front_seed_idx = cart_i_end
+            front_direction = -1
+        else:
+            front_seed_idx = cart_i_start
+            front_direction = 1
+        if front_seed_idx < 0:
+            front_seed_idx = 0
+        elif front_seed_idx >= N:
+            front_seed_idx = N - 1
+        if front_direction > 0:
+            for i in range(front_seed_idx, N):
+                if is_grain[i]:
+                    front_seed_idx = i
+                    break
+        else:
+            for i in range(front_seed_idx, -1, -1):
+                if is_grain[i]:
+                    front_seed_idx = i
+                    break
+        x_front = x_centers[front_seed_idx]
+        for i in range(N):
+            ignitable[i] = True
+
+        _refresh_mixture_arrays(
+            Y_species, species_params_arr,
+            gamma_mix_arr, Cp_mix_arr, R_mix_arr, M_mix_arr, N,
+        )
+        _compute_T_ceiling_arr(
+            Y_species, species_params_arr, T_ceiling_arr, N, T_initial_gas,
+        )
+
+        a_max = 0.0
+        for i in range(N):
+            a_local_init = (gamma_mix_arr[i] * R_mix_arr[i] * T[i]) ** 0.5
+            if a_local_init > a_max:
+                a_max = a_local_init
+
+        hist_idx = 0
+        snap_idx = 0
+        web_frac = 0.0
+    else:
+        t = loop_state[_LS_T]
+        step = int(loop_state[_LS_STEP])
+        hist_idx = int(loop_state[_LS_HIST_IDX])
+        snap_idx = int(loop_state[_LS_SNAP_IDX])
+        n_burning = int(loop_state[_LS_N_BURNING])
+        n_ignited = int(loop_state[_LS_N_IGNITED])
+        total_mass_produced = loop_state[_LS_MASS_PRODUCED]
+        total_mass_nozzle = loop_state[_LS_MASS_NOZZLE]
+        first_bt_time = loop_state[_LS_FIRST_BT_TIME]
+        last_snapshot_t = loop_state[_LS_LAST_SNAP_T]
+        p_peak = loop_state[_LS_P_PEAK]
+        D_throat = loop_state[_LS_D_THROAT]
+        A_throat = PI / 4.0 * D_throat * D_throat
+        pyrogen_initial_mass = loop_state[_LS_PYRO_INIT_MASS]
+        pyrogen_done = loop_state[_LS_PYRO_DONE] > 0.5
+        pyrogen_peak_P = loop_state[_LS_PYRO_PEAK_P]
+        pyrogen_duration = loop_state[_LS_PYRO_DURATION]
+        collapse_consecutive = int(loop_state[_LS_COLLAPSE_CONSEC])
+        dt_source_cap = loop_state[_LS_DT_SOURCE_CAP]
+        a_max = loop_state[_LS_A_MAX]
+        x_front = loop_state[_LS_X_FRONT]
+        web_frac = loop_state[_LS_WEB_FRAC]
+        front_seed_idx = int(loop_state[_LS_FRONT_SEED_IDX])
+        front_direction = int(loop_state[_LS_FRONT_DIRECTION])
 
     # Progress denominator: total burnable web over every real grain cell
-    # (constant). Cells with negligible web — gaps, pinned buffers, near-closed
-    # OD-taper tip stations — drop out, so the progress fraction is the bulk
-    # web actually consumed rather than the single fastest-burning cell.
     web_total = 0.0
     for i in range(N):
         if cell_wall_web[i] > 1e-9:
@@ -2110,7 +2166,12 @@ def _run_time_loop(
                 max_mach_abs = mach_abs
 
         step_collapsed = (
-            dt < COLLAPSE_DT_THRESHOLD
+            not np.isfinite(dt)
+            or not np.isfinite(max_pressure)
+            or not np.isfinite(min_pressure)
+            or not np.isfinite(max_mach_abs)
+            or not np.isfinite(max_gas_temperature)
+            or dt < COLLAPSE_DT_THRESHOLD
             or max_mach_abs > COLLAPSE_MACH_THRESHOLD
             or max_pressure > COLLAPSE_PRESSURE_THRESHOLD
         )
@@ -2199,6 +2260,19 @@ def _run_time_loop(
             termination_code = 2
             break
 
+        # Radial + endface complete burnout settled to ambient (handles low
+        # P_cutoff <= P_ambient where chamber pressure asymptotes to P_ambient
+        # after all propellant web is consumed).
+        if n_ignited > 0 and pyrogen_done and P[0] <= 1.05 * P_ambient:
+            any_active_surface = False
+            for i in range(N):
+                if C_burn[i] > 0.0 or endface_msource[i] > 0.0:
+                    any_active_surface = True
+                    break
+            if not any_active_surface:
+                termination_code = 1
+                break
+
         # Numerical-collapse trip: classified abort to avoid burning the
         # full history budget on a doomed run. Records the collapse step
         # in history (so the user sees the trip in diagnostics) and exits.
@@ -2206,13 +2280,55 @@ def _run_time_loop(
             termination_code = 4
             break
 
+        # Adaptive failed-ignition / stall guard: if the pyrogen finished
+        # without igniting any main-grain cell and chamber pressure has
+        # settled near ambient / cutoff, terminate gracefully instead of
+        # extending endlessly to the safety ceiling.
+        if (enable_stall_check and pyrogen_done and n_ignited == 0
+                and t >= pyrogen_duration + 0.05):
+            p_stall_thresh = P_cutoff if P_cutoff > 1.25 * P_ambient else 1.25 * P_ambient
+            if P[0] <= p_stall_thresh:
+                termination_code = 6
+                break
+
         t += dt
         step += 1
 
-    # Publish terminal progress (full unless the run was canceled) so the GUI
-    # bar lands at 100% on a normal finish rather than wherever the metric was.
-    if termination_code != 5:
-        progress_state[0] = 1.0
+    # Copy final flow arrays back into caller buffers so resumed extension
+    # windows start from the exact live PISO state with zero discontinuity.
+    for i in range(N):
+        rho_buf[i] = rho[i]
+        P_buf[i] = P[i]
+        T_buf[i] = T[i]
+    for i in range(N + 1):
+        u_buf[i] = u[i]
+
+    # Save exact scalar loop state so Python can seamlessly extend/resume
+    # with zero discontinuity when adaptive termination grows the horizon.
+    loop_state[_LS_INITIALIZED] = 1.0
+    loop_state[_LS_T] = t
+    loop_state[_LS_STEP] = float(step)
+    loop_state[_LS_HIST_IDX] = float(hist_idx)
+    loop_state[_LS_SNAP_IDX] = float(snap_idx)
+    loop_state[_LS_N_BURNING] = float(n_burning)
+    loop_state[_LS_N_IGNITED] = float(n_ignited)
+    loop_state[_LS_MASS_PRODUCED] = total_mass_produced
+    loop_state[_LS_MASS_NOZZLE] = total_mass_nozzle
+    loop_state[_LS_FIRST_BT_TIME] = first_bt_time
+    loop_state[_LS_LAST_SNAP_T] = last_snapshot_t
+    loop_state[_LS_P_PEAK] = p_peak
+    loop_state[_LS_D_THROAT] = D_throat
+    loop_state[_LS_PYRO_INIT_MASS] = pyrogen_initial_mass
+    loop_state[_LS_PYRO_DONE] = 1.0 if pyrogen_done else 0.0
+    loop_state[_LS_PYRO_PEAK_P] = pyrogen_peak_P
+    loop_state[_LS_PYRO_DURATION] = pyrogen_duration
+    loop_state[_LS_COLLAPSE_CONSEC] = float(collapse_consecutive)
+    loop_state[_LS_DT_SOURCE_CAP] = dt_source_cap
+    loop_state[_LS_A_MAX] = a_max
+    loop_state[_LS_X_FRONT] = x_front
+    loop_state[_LS_WEB_FRAC] = web_frac
+    loop_state[_LS_FRONT_SEED_IDX] = float(front_seed_idx)
+    loop_state[_LS_FRONT_DIRECTION] = float(front_direction)
 
     return (hist_idx, snap_idx,
             total_mass_produced, total_mass_nozzle,
@@ -2224,6 +2340,146 @@ def _run_time_loop(
 # ================================================================
 # Public API
 # ================================================================
+
+def estimate_simulation_duration(
+    geo,
+    propellant,
+    nozzle,
+    pyrogen_chamber=None,
+    *,
+    P_ambient=101325.0,
+    safety_factor=1.5,
+    min_duration_s=0.2,
+    t_max_safety=600.0,
+):
+    """Estimate an initial simulation duration [s] from the physical motor model.
+
+    Uses 0-D equilibrium internal ballistics (Saint-Robert burn law + choked
+    nozzle mass balance) on the motor's compiled geometry, propellant, and
+    nozzle throat, plus an L* blowdown/ignition margin. The returned horizon is
+    bounded within ``[min(min_duration_s, t_max_safety), t_max_safety]`` and
+    serves as the initial window for adaptive termination.
+    """
+    if not np.isfinite(P_ambient) or P_ambient <= 0.0:
+        raise ValueError("P_ambient must be finite and positive")
+    if not np.isfinite(safety_factor) or safety_factor <= 0.0:
+        raise ValueError("safety_factor must be finite and positive")
+    if not np.isfinite(min_duration_s) or min_duration_s <= 0.0:
+        raise ValueError("min_duration_s must be finite and positive")
+    if not np.isfinite(t_max_safety) or t_max_safety <= 0.0:
+        raise ValueError("t_max_safety must be finite and positive")
+
+    ga = geo.compile_geometry_arrays()
+    dx = float(ga['dx'])
+    N = int(ga['N'])
+    N_seg = int(ga['N_seg'])
+    seg_id = ga['cell_segment_id']
+    wall_web = ga['cell_wall_web']
+    cell_Do = ga['cell_D_outer']
+    cell_Db = ga['cell_D_bore_init']
+    cell_type = ga['cell_segment_type']
+    cell_fmm = ga['cell_fmm_idx']
+    fmm_offset = ga['fmm_offset']
+    fmm_perim = ga['fmm_perim_flat']
+
+    # Characteristic governing burn distance across segments: for each segment,
+    # burnout occurs at the smaller of radial web and axial end-face half-length.
+    w_char = 0.0
+    for k in range(N_seg):
+        mask = seg_id == k
+        if not np.any(mask):
+            continue
+        w_rad = float(np.max(wall_web[mask]))
+        seg_len = float(ga['seg_length'][k])
+        inh_f = bool(ga['seg_inhibit_fwd'][k])
+        inh_a = bool(ga['seg_inhibit_aft'][k])
+        if not inh_f and not inh_a:
+            w_ax = 0.5 * seg_len
+        elif not inh_f or not inh_a:
+            w_ax = seg_len
+        else:
+            w_ax = float('inf')
+        seg_dist = min(w_rad, w_ax)
+        if seg_dist > w_char:
+            w_char = seg_dist
+
+    # Initial burning surface area (bore + uninhibited end faces)
+    A_burn_init = 0.0
+    for i in range(N):
+        if seg_id[i] < 0:
+            continue
+        if cell_type[i] == 1 and cell_fmm[i] >= 0:
+            start = int(fmm_offset[int(cell_fmm[i])])
+            perim = float(fmm_perim[start]) if start < len(fmm_perim) else 0.0
+        else:
+            perim = np.pi * float(cell_Db[i])
+        A_burn_init += perim * dx
+    for k in range(N_seg):
+        Do = float(geo.D_outer)
+        if not bool(ga['seg_inhibit_fwd'][k]):
+            d = float(ga['seg_D_bore_fwd'][k])
+            A_burn_init += max(0.0, np.pi / 4.0 * (Do * Do - d * d))
+        if not bool(ga['seg_inhibit_aft'][k]):
+            d = float(ga['seg_D_bore_aft'][k])
+            A_burn_init += max(0.0, np.pi / 4.0 * (Do * Do - d * d))
+
+    A_throat = np.pi / 4.0 * float(nozzle.D_throat) ** 2
+    K_n = A_burn_init / max(A_throat, 1.0e-12)
+
+    rep_tab = propellant.representative_tab()
+    R_spec = R_UNIVERSAL / rep_tab.molecular_weight
+    Gamma = float(critical_flow_function(rep_tab.gamma))
+    c_star = float(np.sqrt(R_spec * rep_tab.T_flame) / Gamma)
+
+    if rep_tab.a > 0.0 and rep_tab.n < 0.95 and K_n > 0.0 and propellant.rho_propellant > 0.0:
+        P_eq = (propellant.rho_propellant * rep_tab.a * c_star * K_n) ** (
+            1.0 / (1.0 - rep_tab.n)
+        )
+        P_eq = float(min(max(P_eq, max(2.0 * P_ambient, 0.2e6)), 50.0e6))
+    else:
+        P_eq = 3.0e6
+
+    r_est = float(propellant.burn_rate_normal(P_eq))
+    if np.isfinite(r_est) and r_est > 1.0e-7 and w_char > 0.0:
+        t_burn_est = w_char / r_est
+    else:
+        t_burn_est = 1.0
+
+    # Blowdown & ignition settling margin from free volume / L* time constant
+    case_vol = np.pi / 4.0 * float(geo.D_outer) ** 2 * float(geo.L_motor)
+    V_free = max(case_vol - float(geo.total_propellant_volume()), 1.0e-6)
+    tau_bd = V_free / max(A_throat * c_star * (Gamma ** 2), 1.0e-12)
+    t_margin = max(0.15, min(2.0, 5.0 * tau_bd))
+
+    t_est = safety_factor * t_burn_est + t_margin
+    t_floor = min(float(min_duration_s), float(t_max_safety))
+    return float(min(max(t_est, t_floor), float(t_max_safety)))
+
+
+def _grow_history_arrays(history_arrays, used, new_cap):
+    """Grow in-memory scalar history buffers while preserving ``[:used]``."""
+    grown = []
+    for arr in history_arrays:
+        new_arr = np.empty(new_cap, dtype=np.float64)
+        if used > 0:
+            new_arr[:used] = arr[:used]
+        grown.append(new_arr)
+    return grown
+
+
+def _grow_snapshot_arrays(snap_data, snap_times, snap_seg_fwd, snap_seg_aft, used, new_cap):
+    """Grow snapshot storage buffers while preserving ``[:used]``."""
+    new_data = np.empty((new_cap, snap_data.shape[1], snap_data.shape[2]), dtype=snap_data.dtype)
+    new_times = np.empty(new_cap, dtype=snap_times.dtype)
+    new_fwd = np.zeros((new_cap, snap_seg_fwd.shape[1]), dtype=snap_seg_fwd.dtype)
+    new_aft = np.zeros((new_cap, snap_seg_aft.shape[1]), dtype=snap_seg_aft.dtype)
+    if used > 0:
+        new_data[:used] = snap_data[:used]
+        new_times[:used] = snap_times[:used]
+        new_fwd[:used] = snap_seg_fwd[:used]
+        new_aft[:used] = snap_seg_aft[:used]
+    return new_data, new_times, new_fwd, new_aft
+
 
 def run_simulation(
     geo,
@@ -2274,7 +2530,7 @@ def run_simulation(
     diagnostic_history_capacity=None,
     igniter_axial_momentum_fraction=1.0,
     # --- Termination ---
-    t_max=10.0,
+    t_max=None,
     P_cutoff=0.5e6,
     # --- Output ---
     print_interval=0.2,
@@ -2289,6 +2545,11 @@ def run_simulation(
     # compatibility.
     pressure_floor_pa=1.0e3,
     history_memmap_path=None,
+    # --- Issue #42: adaptive termination & computational safety ceiling ---
+    t_max_safety=600.0,
+    auto_extend=None,
+    extension_factor=2.0,
+    max_extensions=10,
 ):
     """
     Run a complete transient simulation.
@@ -2394,8 +2655,24 @@ def run_simulation(
         raise ValueError("cfl_target must be finite and positive")
     if not np.isfinite(dt_max) or dt_max <= 0.0:
         raise ValueError("dt_max must be finite and positive")
-    if not np.isfinite(t_max) or t_max <= 0.0:
-        raise ValueError("t_max must be finite and positive")
+    if not np.isfinite(t_max_safety) or t_max_safety <= 0.0:
+        raise ValueError("t_max_safety must be finite and positive")
+    if t_max is not None:
+        if not np.isfinite(t_max) or t_max <= 0.0:
+            raise ValueError("t_max must be finite and positive")
+        if t_max > t_max_safety:
+            raise ValueError("t_max must not exceed t_max_safety")
+    if not np.isfinite(extension_factor) or extension_factor <= 1.0:
+        raise ValueError("extension_factor must be finite and greater than 1")
+    if (
+        isinstance(max_extensions, bool)
+        or not isinstance(max_extensions, (int, np.integer))
+        or int(max_extensions) < 0
+    ):
+        raise ValueError("max_extensions must be a nonnegative integer")
+    max_extensions = int(max_extensions)
+    auto_extend_active = (t_max is None) if auto_extend is None else bool(auto_extend)
+    duration_mode = "adaptive" if (t_max is None or auto_extend_active) else "manual"
     if not np.isfinite(roughness) or roughness < 0.0:
         raise ValueError("roughness must be finite and nonnegative")
     if not np.isfinite(port_mach_cap) or port_mach_cap < 0.0:
@@ -2724,10 +3001,23 @@ def run_simulation(
         geo.total_propellant_volume() * propellant.rho_propellant
     )
 
+    # Physics-based initial duration estimate & active horizon (Issue #42)
+    t_initial_estimate = estimate_simulation_duration(
+        geo, propellant, nozzle, pyrogen_chamber,
+        P_ambient=P_ambient, t_max_safety=t_max_safety,
+    )
+    t_horizon_initial = float(t_max) if t_max is not None else t_initial_estimate
+    t_horizon = t_horizon_initial
+
     # Pre-allocate output arrays
     # Conservative estimate: dt_min ~ cfl * dx / 1000 m/s
-    est_steps = int(t_max / max(cfl_target * dx / 1000.0, 1e-8)) + 1000
-    max_hist = max(est_steps, 5_000_000)
+    est_steps = int(t_horizon / max(cfl_target * dx / 1000.0, 1e-8)) + 1000
+    auto_grow_history = (
+        memmap_path is None
+        and history_capacity is None
+        and diagnostic_history_capacity is None
+    )
+    max_hist = max(est_steps, 250_000 if auto_grow_history else 5_000_000)
     if history_capacity is not None:
         history_capacity = int(history_capacity)
         if history_capacity < 1:
@@ -2763,48 +3053,7 @@ def run_simulation(
     )
     history_memmap = None
     if memmap_path is None:
-        time_hist = np.empty(max_hist)
-        P_head_hist = np.empty(max_hist)
-        P_exit_hist = np.empty(max_hist)
-        D_throat_hist = np.empty(max_hist)
-        Kn_hist = np.empty(max_hist)
-        massflow_hist = np.empty(max_hist)
-        P_ig_hist = np.empty(max_hist)
-        T_ig_hist = np.empty(max_hist)
-        mdot_ig_hist = np.empty(max_hist)
-        m_pyrogen_hist = np.empty(max_hist)
-        gas_sensible_energy_before_hist = np.empty(max_hist)
-        gas_sensible_energy_hist = np.empty(max_hist)
-        gas_sensible_dE_dt_hist = np.empty(max_hist)
-        normal_sidewall_thermal_power_hist = np.empty(max_hist)
-        erosive_sidewall_thermal_power_hist = np.empty(max_hist)
-        endface_thermal_power_hist = np.empty(max_hist)
-        convective_scalar_flux_power_hist = np.empty(max_hist)
-        clipping_correction_power_hist = np.empty(max_hist)
-        pyrogen_enthalpy_power_hist = np.empty(max_hist)
-        pyrogen_surface_heat_power_hist = np.empty(max_hist)
-        gas_surface_heat_sink_power_hist = np.empty(max_hist)
-        radiation_heat_power_hist = np.empty(max_hist)
-        radiation_sink_power_hist = np.empty(max_hist)
-        convective_wall_heat_sink_power_hist = np.empty(max_hist)
-        nozzle_enthalpy_power_hist = np.empty(max_hist)
-        thermal_source_power_hist = np.empty(max_hist)
-        energy_residual_hist = np.empty(max_hist)
-        pyrogen_momentum_expected_hist = np.empty(max_hist)
-        pyrogen_momentum_deposited_hist = np.empty(max_hist)
-        pyrogen_momentum_residual_hist = np.empty(max_hist)
-        dt_hist = np.empty(max_hist)
-        n_burning_hist = np.empty(max_hist)
-        n_ignited_hist = np.empty(max_hist)
-        radiation_emitter_count_hist = np.empty(max_hist)
-        radiation_receiver_count_hist = np.empty(max_hist)
-        min_gas_temperature_hist = np.empty(max_hist)
-        max_gas_temperature_hist = np.empty(max_hist)
-        min_surface_temperature_hist = np.empty(max_hist)
-        max_surface_temperature_hist = np.empty(max_hist)
-        min_pressure_hist = np.empty(max_hist)
-        max_pressure_hist = np.empty(max_hist)
-        max_mach_hist = np.empty(max_hist)
+        history_arrays = [np.empty(max_hist, dtype=np.float64) for _ in history_channel_names]
     else:
         with open(memmap_path, 'x+b') as history_file:
             history_file.truncate(history_storage_bytes)
@@ -2812,28 +3061,10 @@ def run_simulation(
             memmap_path, dtype=np.float64, mode='r+',
             shape=(len(history_channel_names), max_hist),
         )
-        (
-            time_hist, P_head_hist, P_exit_hist, D_throat_hist, Kn_hist,
-            massflow_hist, P_ig_hist, T_ig_hist, mdot_ig_hist, m_pyrogen_hist,
-            gas_sensible_energy_before_hist, gas_sensible_energy_hist,
-            gas_sensible_dE_dt_hist, normal_sidewall_thermal_power_hist,
-            erosive_sidewall_thermal_power_hist, endface_thermal_power_hist,
-            convective_scalar_flux_power_hist, clipping_correction_power_hist,
-            pyrogen_enthalpy_power_hist, pyrogen_surface_heat_power_hist,
-            gas_surface_heat_sink_power_hist, radiation_heat_power_hist,
-            radiation_sink_power_hist, convective_wall_heat_sink_power_hist,
-            nozzle_enthalpy_power_hist, thermal_source_power_hist,
-            energy_residual_hist, pyrogen_momentum_expected_hist,
-            pyrogen_momentum_deposited_hist, pyrogen_momentum_residual_hist,
-            dt_hist, n_burning_hist, n_ignited_hist,
-            radiation_emitter_count_hist, radiation_receiver_count_hist,
-            min_gas_temperature_hist, max_gas_temperature_hist,
-            min_surface_temperature_hist, max_surface_temperature_hist,
-            min_pressure_hist, max_pressure_hist, max_mach_hist,
-        ) = history_memmap
+        history_arrays = [history_memmap[idx] for idx in range(len(history_channel_names))]
 
     # Pre-allocate snapshot storage
-    max_snaps = int(t_max / snapshot_interval) + 10
+    max_snaps = int(t_horizon / snapshot_interval) + 10
     snap_data = np.empty((max_snaps, N_SNAP_CHANNELS, N))
     snap_times = np.empty(max_snaps)
     # Per-segment end-face regression history (axial face burnback) — parallel
@@ -2867,125 +3098,204 @@ def run_simulation(
         progress_state = np.zeros(2, dtype=np.float64)
 
     # ============================================================
-    # RUN COMPILED TIME LOOP
+    # RUN COMPILED TIME LOOP (with seamless adaptive extension)
     # ============================================================
-    (n_steps, n_snaps,
-     total_mass_produced, total_mass_nozzle,
-     first_burnthrough_time, D_throat_final,
-     termination_code,
-     pyrogen_mass_burned, pyrogen_duration,
-     pyrogen_peak_P) = _run_time_loop(
-        # Cell arrays
-        rho, u, P, T,
-        D_port, x_centers, A_port, C_burn, D_hyd,
-        is_grain, endface_msource,
-        is_burning, has_ignited, ignition_time,
-        r_total, r_erosive,
-        mass_source, thermal_source, momentum_source, pyrogen_surface_heat_flux,
-        radiation_heat_flux, radiation_sink_power, radiation_emitter,
-        f_darcy, Re, Mach, u_cell,
-        T_surf, delta,
-        regress,
-        # Segment arrays
-        ga['seg_x_start'], ga['seg_length'],
-        ga['seg_fwd_regression'], ga['seg_aft_regression'],
-        ga['seg_inhibit_fwd'], ga['seg_inhibit_aft'],
-        ga['seg_D_bore_fwd'], ga['seg_D_bore_aft'],
-        ga['cell_D_bore_init'], ga['cell_segment_id'],
-        ga['cell_wall_web'], ga['cell_segment_type'], ga['cell_fmm_idx'],
-        ga['fmm_offset'], ga['fmm_reg_flat'],
-        ga['fmm_perim_flat'], ga['fmm_port_flat'],
-        # Geometry scalars
-        N, ga['N_seg'], dx, ga['cell_D_outer'],
-        # Gas/propellant scalars (gas thermo from representative tab)
-        gas.gamma, gas.R_specific, rep_tab.T_flame,
-        gas.Cp, gas.mu, gas.k_thermal, gas.Pr,
-        propellant.rho_propellant, propellant.Cps,
-        propellant.T_surface, propellant.T_initial, float(T_initial_gas),
-        propellant.k_solid,
-        # Burn rate tabs
-        tab_min_p, tab_max_p, tab_a, tab_n, n_tabs,
-        # Simulation parameters
-        roughness, kappa,
-        cfl_target, dt_max, burn_update_interval, geometry_update_interval,
-        source_cfl_factor, float(port_mach_cap), float(pressure_floor_pa),
-        T_ignition, P_ambient, T_ambient,
-        bool(diagnostic_disable_erosive), bool(diagnostic_disable_endfaces),
-        bool(diagnostic_disable_momentum),
-        bool(diagnostic_disable_pyrogen_surface_heating),
-        bool(diagnostic_disable_adjacent_radiation),
-        bool(diagnostic_disable_radiation_gas_sink),
-        float(igniter_axial_momentum_fraction),
-        float(pyrogen_surface_heat_flux_w_m2),
-        float(active_radiation_emissivity),
-        float(tau_establishment),
-        t_max, P_cutoff,
-        erosion_coeff, slag_coeff, throat_is_evolving,
-        snapshot_interval,
-        # Precomputed
-        gamma_R, Gamma_crit, nozzle_denom,
-        D_throat_init, A_throat_init,
-        pyrogen_params_arr, chamber_params_arr, plenum_state,
-        # Output: time history
-        time_hist, P_head_hist, P_exit_hist, D_throat_hist,
-        Kn_hist, massflow_hist, P_ig_hist, T_ig_hist, mdot_ig_hist,
-        m_pyrogen_hist,
-        gas_sensible_energy_before_hist,
-        gas_sensible_energy_hist, gas_sensible_dE_dt_hist,
-        normal_sidewall_thermal_power_hist,
-        erosive_sidewall_thermal_power_hist,
-        endface_thermal_power_hist,
-        convective_scalar_flux_power_hist,
-        clipping_correction_power_hist,
-        pyrogen_enthalpy_power_hist,
-        pyrogen_surface_heat_power_hist, gas_surface_heat_sink_power_hist,
-        radiation_heat_power_hist, radiation_sink_power_hist,
-        convective_wall_heat_sink_power_hist,
+    loop_state = np.zeros(_N_LOOP_STATE, dtype=np.float64)
+    extension_count = 0
+    extension_times = []
+    prev_ext_web_frac = -1.0
+    prev_ext_p_head = float('inf')
+
+    def _run_window():
+        return _run_time_loop(
+            # Cell arrays
+            rho, u, P, T,
+            D_port, x_centers, A_port, C_burn, D_hyd,
+            is_grain, endface_msource,
+            is_burning, has_ignited, ignition_time,
+            r_total, r_erosive,
+            mass_source, thermal_source, momentum_source, pyrogen_surface_heat_flux,
+            radiation_heat_flux, radiation_sink_power, radiation_emitter,
+            f_darcy, Re, Mach, u_cell,
+            T_surf, delta,
+            regress,
+            # Segment arrays
+            ga['seg_x_start'], ga['seg_length'],
+            ga['seg_fwd_regression'], ga['seg_aft_regression'],
+            ga['seg_inhibit_fwd'], ga['seg_inhibit_aft'],
+            ga['seg_D_bore_fwd'], ga['seg_D_bore_aft'],
+            ga['cell_D_bore_init'], ga['cell_segment_id'],
+            ga['cell_wall_web'], ga['cell_segment_type'], ga['cell_fmm_idx'],
+            ga['fmm_offset'], ga['fmm_reg_flat'],
+            ga['fmm_perim_flat'], ga['fmm_port_flat'],
+            # Geometry scalars
+            N, ga['N_seg'], dx, ga['cell_D_outer'],
+            # Gas/propellant scalars (gas thermo from representative tab)
+            gas.gamma, gas.R_specific, rep_tab.T_flame,
+            gas.Cp, gas.mu, gas.k_thermal, gas.Pr,
+            propellant.rho_propellant, propellant.Cps,
+            propellant.T_surface, propellant.T_initial, float(T_initial_gas),
+            propellant.k_solid,
+            # Burn rate tabs
+            tab_min_p, tab_max_p, tab_a, tab_n, n_tabs,
+            # Simulation parameters
+            roughness, kappa,
+            cfl_target, dt_max, burn_update_interval, geometry_update_interval,
+            source_cfl_factor, float(port_mach_cap), float(pressure_floor_pa),
+            T_ignition, P_ambient, T_ambient,
+            bool(diagnostic_disable_erosive), bool(diagnostic_disable_endfaces),
+            bool(diagnostic_disable_momentum),
+            bool(diagnostic_disable_pyrogen_surface_heating),
+            bool(diagnostic_disable_adjacent_radiation),
+            bool(diagnostic_disable_radiation_gas_sink),
+            float(igniter_axial_momentum_fraction),
+            float(pyrogen_surface_heat_flux_w_m2),
+            float(active_radiation_emissivity),
+            float(tau_establishment),
+            float(t_horizon), P_cutoff,
+            erosion_coeff, slag_coeff, throat_is_evolving,
+            snapshot_interval,
+            # Precomputed
+            gamma_R, Gamma_crit, nozzle_denom,
+            D_throat_init, A_throat_init,
+            pyrogen_params_arr, chamber_params_arr, plenum_state,
+            # Output: time history
+            *history_arrays,
+            max_hist,
+            # Output: snapshots
+            snap_data, snap_times, max_snaps,
+            snap_seg_fwd, snap_seg_aft,
+            # v0.7.1: N-species state
+            Y_species, species_params_arr, mass_source_by_species,
+            gamma_mix_arr, Cp_mix_arr, R_mix_arr, M_mix_arr,
+            T_ceiling_arr,
+            limit_activation_counts, limit_duration_s, limit_abs_energy_j,
+            limit_first_time_s, limit_last_time_s,
+            pressure_floor_max_deficit_pa,
+            pressure_floor_event_diagnostics,
+            mach_limit_activation_counts, mach_limit_duration_s,
+            mach_limit_first_time_s, mach_limit_last_time_s,
+            # v0.7.2 Phase A: pyrogen axial distribution
+            pyrogen_axial_weights,
+            # v0.7.2 Phase B-v2: flame-front h_c augmentation
+            flame_spread_augment, flame_spread_enabled,
+            flame_spread_tau, flame_spread_boost,
+            # v0.7.3 Phase A: igniter topology (uncontained vs plenum)
+            topology_code, cart_i_start, cart_i_end,
+            A_burn_per_cell, mdot_uncontained_arr,
+            heat_delivery_mode_code, demar_flux_w_m2_uncontained,
+            T_flame_pyrogen_val, pellet_emissivity_val,
+            radiation_absorption_length_val, pyrogen_heat_flux_arr,
+            # v0.7.4 Phase F: flame-spread front gate
+            flame_front_enabled, flame_front_velocity, ignitable,
+            # v0.7.4 Phase Z: Z-N dynamic burn-rate relaxation
+            zn_enabled, kappa_zn, r_dyn, r_qs_persist, r_ero_qs_persist,
+            # v0.8.0 Phase 6: live progress / cooperative cancel
+            progress_state,
+            # Issue #42: resumable loop state & adaptive stall guard
+            loop_state,
+            bool(auto_extend_active),
+        )
+
+    while True:
+        (n_steps, n_snaps,
+         total_mass_produced, total_mass_nozzle,
+         first_burnthrough_time, D_throat_final,
+         termination_code,
+         pyrogen_mass_burned, pyrogen_duration,
+         pyrogen_peak_P) = _run_window()
+
+        # Uncapped in-memory history hit capacity before horizon: grow & resume
+        if termination_code == 3 and auto_grow_history:
+            new_cap = max(max_hist * 2, n_steps + 100_000)
+            history_arrays = _grow_history_arrays(history_arrays, n_steps, new_cap)
+            max_hist = new_cap
+            history_storage_bytes = (
+                len(history_channel_names) * max_hist * np.dtype(np.float64).itemsize
+            )
+            continue
+
+        # Adaptive horizon extension when physical termination not yet reached
+        if termination_code == 0 and auto_extend_active:
+            cur_t = float(loop_state[_LS_T])
+            cur_web_frac = float(loop_state[_LS_WEB_FRAC])
+            cur_n_ignited = int(loop_state[_LS_N_IGNITED])
+            cur_n_burning = int(loop_state[_LS_N_BURNING])
+            cur_pyro_done = loop_state[_LS_PYRO_DONE] > 0.5
+            cur_p_head = float(P[0])
+
+            # Graceful nonconvergence / stall detection at extension boundary
+            if cur_pyro_done and cur_n_ignited == 0:
+                termination_code = 6
+                break
+            if extension_count >= 1 and cur_pyro_done:
+                if cur_n_burning > 0 and (cur_web_frac - prev_ext_web_frac) < 1.0e-4:
+                    termination_code = 6
+                    break
+                if (cur_n_burning == 0 and cur_p_head >= P_cutoff
+                        and cur_p_head >= 0.99 * prev_ext_p_head):
+                    termination_code = 6
+                    break
+
+            if t_horizon >= t_max_safety - 1.0e-12 or extension_count >= max_extensions:
+                break
+
+            prev_ext_web_frac = cur_web_frac
+            prev_ext_p_head = cur_p_head
+            next_horizon = min(float(t_max_safety), float(t_horizon) * float(extension_factor))
+            if next_horizon <= cur_t:
+                break
+            extension_times.append(cur_t)
+            extension_count += 1
+            t_horizon = next_horizon
+
+            needed_snaps = int(t_horizon / snapshot_interval) + 10
+            if needed_snaps > max_snaps:
+                snap_data, snap_times, snap_seg_fwd, snap_seg_aft = _grow_snapshot_arrays(
+                    snap_data, snap_times, snap_seg_fwd, snap_seg_aft,
+                    n_snaps, needed_snaps,
+                )
+                max_snaps = needed_snaps
+
+            if auto_grow_history:
+                needed_hist = int(t_horizon / max(cfl_target * dx / 1000.0, 1e-8)) + 2000
+                if needed_hist > max_hist:
+                    new_cap = max(max_hist * 2, needed_hist)
+                    history_arrays = _grow_history_arrays(history_arrays, n_steps, new_cap)
+                    max_hist = new_cap
+                    history_storage_bytes = (
+                        len(history_channel_names) * max_hist * np.dtype(np.float64).itemsize
+                    )
+            continue
+
+        break
+
+    if termination_code != 5:
+        progress_state[0] = 1.0
+
+    wall_elapsed = clock.time() - wall_start
+    if history_memmap is not None:
+        history_memmap.flush()
+
+    (
+        time_hist, P_head_hist, P_exit_hist, D_throat_hist, Kn_hist,
+        massflow_hist, P_ig_hist, T_ig_hist, mdot_ig_hist, m_pyrogen_hist,
+        gas_sensible_energy_before_hist, gas_sensible_energy_hist,
+        gas_sensible_dE_dt_hist, normal_sidewall_thermal_power_hist,
+        erosive_sidewall_thermal_power_hist, endface_thermal_power_hist,
+        convective_scalar_flux_power_hist, clipping_correction_power_hist,
+        pyrogen_enthalpy_power_hist, pyrogen_surface_heat_power_hist,
+        gas_surface_heat_sink_power_hist, radiation_heat_power_hist,
+        radiation_sink_power_hist, convective_wall_heat_sink_power_hist,
         nozzle_enthalpy_power_hist, thermal_source_power_hist,
-        energy_residual_hist,
-        pyrogen_momentum_expected_hist, pyrogen_momentum_deposited_hist,
-        pyrogen_momentum_residual_hist,
+        energy_residual_hist, pyrogen_momentum_expected_hist,
+        pyrogen_momentum_deposited_hist, pyrogen_momentum_residual_hist,
         dt_hist, n_burning_hist, n_ignited_hist,
         radiation_emitter_count_hist, radiation_receiver_count_hist,
         min_gas_temperature_hist, max_gas_temperature_hist,
         min_surface_temperature_hist, max_surface_temperature_hist,
         min_pressure_hist, max_pressure_hist, max_mach_hist,
-        max_hist,
-        # Output: snapshots
-        snap_data, snap_times, max_snaps,
-        snap_seg_fwd, snap_seg_aft,
-        # v0.7.1: N-species state
-        Y_species, species_params_arr, mass_source_by_species,
-        gamma_mix_arr, Cp_mix_arr, R_mix_arr, M_mix_arr,
-        T_ceiling_arr,
-        limit_activation_counts, limit_duration_s, limit_abs_energy_j,
-        limit_first_time_s, limit_last_time_s,
-        pressure_floor_max_deficit_pa,
-        pressure_floor_event_diagnostics,
-        mach_limit_activation_counts, mach_limit_duration_s,
-        mach_limit_first_time_s, mach_limit_last_time_s,
-        # v0.7.2 Phase A: pyrogen axial distribution
-        pyrogen_axial_weights,
-        # v0.7.2 Phase B-v2: flame-front h_c augmentation
-        flame_spread_augment, flame_spread_enabled,
-        flame_spread_tau, flame_spread_boost,
-        # v0.7.3 Phase A: igniter topology (uncontained vs plenum)
-        topology_code, cart_i_start, cart_i_end,
-        A_burn_per_cell, mdot_uncontained_arr,
-        heat_delivery_mode_code, demar_flux_w_m2_uncontained,
-        T_flame_pyrogen_val, pellet_emissivity_val,
-        radiation_absorption_length_val, pyrogen_heat_flux_arr,
-        # v0.7.4 Phase F: flame-spread front gate
-        flame_front_enabled, flame_front_velocity, ignitable,
-        # v0.7.4 Phase Z: Z-N dynamic burn-rate relaxation
-        zn_enabled, kappa_zn, r_dyn, r_qs_persist, r_ero_qs_persist,
-        # v0.8.0 Phase 6: live progress / cooperative cancel
-        progress_state,
-    )
-
-    wall_elapsed = clock.time() - wall_start
-    if history_memmap is not None:
-        history_memmap.flush()
+    ) = history_arrays
 
     # ============================================================
     # TRIM AND WRAP RESULTS
@@ -3083,12 +3393,41 @@ def run_simulation(
     # ============================================================
     # SUMMARY
     # ============================================================
-    termination_names = {
-        0: "t_max reached", 1: "complete burnout",
-        2: "pressure cutoff", 3: "history array full",
-        4: "numerical collapse aborted", 5: "canceled by user",
-    }
-    term_str = termination_names.get(termination_code, "unknown")
+    term_str = TERMINATION_NAMES.get(termination_code, "unknown")
+    termination_category = TERMINATION_CATEGORIES.get(termination_code, "unknown")
+    is_complete = termination_code in (1, 2)
+    t_final_val = float(time_arr[-1]) if len(time_arr) > 0 else 0.0
+    if is_complete:
+        incomplete_reason = None
+    elif termination_code == 0:
+        if auto_extend_active:
+            incomplete_reason = (
+                f"adaptive safety limit reached (t_horizon={t_horizon:.4f}s, "
+                f"t_max_safety={t_max_safety:.4f}s, extensions={extension_count}/{max_extensions})"
+            )
+        else:
+            incomplete_reason = (
+                f"manual time limit t_max={t_horizon:.4f}s reached before physical termination"
+            )
+    elif termination_code == 3:
+        incomplete_reason = f"history capacity limit ({max_hist} steps) reached before physical termination"
+    elif termination_code == 4:
+        incomplete_reason = "numerical collapse aborted simulation"
+    elif termination_code == 5:
+        incomplete_reason = "simulation canceled by user before physical termination"
+    elif termination_code == 6:
+        incomplete_reason = "simulation stalled / failed to converge toward physical termination"
+    else:
+        incomplete_reason = f"terminated with unknown code {termination_code}"
+
+    if not is_complete:
+        warnings.warn(
+            f"Simulation returned incomplete results ({term_str}, "
+            f"category={termination_category}) at t={t_final_val:.4f}s: "
+            f"{incomplete_reason}.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     if verbose:
         print(f"\n{'='*65}")
@@ -3097,8 +3436,13 @@ def run_simulation(
               f"D_throat={nozzle.D_throat*1e3:.1f}mm  segments={ga['N_seg']}")
         print(f"  Params: Ts={propellant.T_surface:.0f}K  Cps={propellant.Cps:.0f}  "
               f"roughness={roughness*1e6:.0f}um  kappa={kappa}")
-        print(f"  t_burn={time_arr[-1]:.3f}s  steps={n_steps}  cells={N}")
-        print(f"  Termination: {term_str}")
+        print(f"  t_burn={t_final_val:.3f}s  steps={n_steps}  cells={N}")
+        print(f"  Termination: {term_str} ({termination_category}, complete={is_complete})")
+        if not is_complete:
+            print(f"  [INCOMPLETE] {incomplete_reason}")
+        if extension_count > 0:
+            print(f"  Adaptive extensions: {extension_count} "
+                  f"(horizon {t_horizon_initial:.3f}s -> {t_horizon:.3f}s)")
         if first_burnthrough_time is not None:
             print(f"  t_first_burnout={first_burnthrough_time:.3f}s")
         print(f"  P_peak={P_head_arr[peak_idx]/1e6:.2f}MPa @ t={time_arr[peak_idx]:.3f}s")
@@ -3150,6 +3494,16 @@ def run_simulation(
         'burn_update_interval': int(burn_update_interval),
         'geometry_update_interval': int(geometry_update_interval),
         'termination_code': int(termination_code),
+        'termination_category': termination_category,
+        'is_complete': bool(is_complete),
+        'incomplete_reason': incomplete_reason,
+        'duration_mode': duration_mode,
+        't_initial_estimate': float(t_initial_estimate),
+        't_horizon_initial': float(t_horizon_initial),
+        't_horizon_final': float(t_horizon),
+        't_max_safety': float(t_max_safety),
+        'extension_count': int(extension_count),
+        'extension_times': list(extension_times),
         'history_cap_reached': bool(termination_code == 3),
         'dt_min': float(np.min(dt_arr)) if len(dt_arr) > 0 else float("nan"),
         'dt_median': float(np.median(dt_arr)) if len(dt_arr) > 0 else float("nan"),

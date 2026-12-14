@@ -171,9 +171,12 @@ _TERMINATION_NAMES = {
     2: "pressure cutoff",
     3: "history array full",
     4: "numerical collapse",
+    5: "canceled by user",
+    6: "stalled / nonconvergent",
 }
 
 _COLLAPSE_CODE = 4
+_NONCONVERGENT_CODE = 6
 
 
 def verify_run_health(
@@ -237,8 +240,9 @@ def verify_run_health(
     tag = f" [{motor_name}]" if motor_name else ''
 
     is_collapse = term_code == _COLLAPSE_CODE
+    is_nonconvergent = term_code == _NONCONVERGENT_CODE
     is_too_short = t_burn < min_t_burn_s
-    is_healthy = not is_collapse and not is_too_short
+    is_healthy = not is_collapse and not is_nonconvergent and not is_too_short
 
     if is_healthy:
         print()
@@ -249,6 +253,8 @@ def verify_run_health(
     reasons = []
     if is_collapse:
         reasons.append(f"numerical collapse (termination_code={term_code})")
+    if is_nonconvergent:
+        reasons.append(f"stalled / nonconvergent (termination_code={term_code})")
     if is_too_short:
         reasons.append(
             f"t_burn={t_burn:.4f} s < {min_t_burn_s} s (likely degenerate)"
