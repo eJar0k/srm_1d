@@ -39,3 +39,7 @@ A passing software test does not on its own establish physical validity or suita
 ## Contributor expectations
 
 When changing documentation, retain existing source attribution, make corrections traceable, and avoid introducing claims that exceed the available evidence. If the source or evidential status is uncertain, state the limitation rather than filling the gap with an unsupported assertion.
+
+---
+
+**Authorship:** Adapted from existing fork documentation under the direction of Israel Shero. Drafted and edited by ChatGPT (OpenAI GPT-6.2; thinking-effort setting not exposed to the assistant), 2026-12-13. Human review: Israel Shero.
