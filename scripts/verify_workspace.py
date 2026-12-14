@@ -97,6 +97,21 @@ def check_repository(
     return errors, warnings
 
 
+def _report_workspace(lock_path: Path, *, errors: list[str], warnings: list[str]) -> int:
+    print(f"workspace lock: {lock_path}")
+    print(f"python: {sys.version.split()[0]} ({sys.executable})")
+    for level, messages in (("WARNING", warnings), ("ERROR", errors)):
+        for message in messages:
+            print(f"{level}: {message}")
+
+    if errors:
+        print(f"FAILED: {len(errors)} error(s), {len(warnings)} warning(s)")
+        return 1
+
+    print(f"PASS: pinned workspace verified ({len(warnings)} warning(s))")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -141,19 +156,7 @@ def main() -> int:
     if code != 0:
         errors.append(f"pip check failed:\n{pip_output}")
 
-    print(f"workspace lock: {lock_path}")
-    print(f"python: {sys.version.split()[0]} ({sys.executable})")
-    for warning in warnings:
-        print(f"WARNING: {warning}")
-    for error in errors:
-        print(f"ERROR: {error}")
-
-    if errors:
-        print(f"FAILED: {len(errors)} error(s), {len(warnings)} warning(s)")
-        return 1
-
-    print(f"PASS: pinned workspace verified ({len(warnings)} warning(s))")
-    return 0
+    return _report_workspace(lock_path, errors=errors, warnings=warnings)
 
 
 if __name__ == "__main__":
