@@ -834,17 +834,9 @@ def convert_geometry(ric_grains, target_propellant_cells=100,
 
         taper_def = props.get('taper')
         bore_tapered = isinstance(taper_def, dict) and taper_def.get('enabled')
-        # OD / end taper (independent of the bore taper): the casing diameter
-        # shrinks over an end region (aft nozzle cone, fwd/aft dome). Applies
-        # to FMM and analytic (BATES/Conical) grains alike.
-        od_ends = []
-        if isinstance(taper_def, dict):
-            from .fmm_grain import od_ends_from_taper
-            od_ends = od_ends_from_taper(taper_def)
-        has_taper = bore_tapered or bool(od_ends)
-
-        # A *bore* taper of a BATES/Conical is just a Conical — reject it (an
-        # OD-only taper on them IS supported, analytically).
+        # A *bore* taper of a BATES/Conical is just a Conical — reject it before
+        # importing openMotor's OD taper helper so standalone callers get a
+        # consistent NotImplementedError even without an openMotor checkout.
         if bore_tapered and gtype in ('BATES', 'Conical'):
             raise NotImplementedError(
                 f"Grain {i}: the transient adapter supports BORE tapering only "
@@ -853,6 +845,15 @@ def convert_geometry(ric_grains, target_propellant_cells=100,
                 f"Conical grain; use that instead. (An OD/end taper on "
                 f"BATES/Conical is supported.)"
             )
+
+        # OD / end taper (independent of the bore taper): the casing diameter
+        # shrinks over an end region (aft nozzle cone, fwd/aft dome). Applies
+        # to FMM and analytic (BATES/Conical) grains alike.
+        od_ends = []
+        if isinstance(taper_def, dict):
+            from .fmm_grain import od_ends_from_taper
+            od_ends = od_ends_from_taper(taper_def)
+        has_taper = bore_tapered or bool(od_ends)
 
         # A domed / coned end is bonded to the closure, so its end face does
         # not burn — force-inhibit it (mirrors the QS taper expander).

@@ -2386,9 +2386,33 @@ def run_simulation(
     """
     if pyrogen_chamber is None:
         raise ValueError("pyrogen_chamber is required for v0.7.0 ignition")
-    if ambient_temperature is not None and ambient_temperature <= 0.0:
+    if not np.isfinite(P_ambient) or P_ambient <= 0.0:
+        raise ValueError("P_ambient must be finite and positive")
+    if not np.isfinite(P_cutoff) or P_cutoff < 0.0:
+        raise ValueError("P_cutoff must be finite and nonnegative")
+    if not np.isfinite(cfl_target) or cfl_target <= 0.0:
+        raise ValueError("cfl_target must be finite and positive")
+    if not np.isfinite(dt_max) or dt_max <= 0.0:
+        raise ValueError("dt_max must be finite and positive")
+    if not np.isfinite(t_max) or t_max <= 0.0:
+        raise ValueError("t_max must be finite and positive")
+    if not np.isfinite(roughness) or roughness < 0.0:
+        raise ValueError("roughness must be finite and nonnegative")
+    if not np.isfinite(port_mach_cap) or port_mach_cap < 0.0:
+        raise ValueError("port_mach_cap must be finite and nonnegative")
+    if not np.isfinite(source_cfl_factor) or source_cfl_factor < 0.0:
+        raise ValueError("source_cfl_factor must be finite and nonnegative")
+    if not np.isfinite(T_ignition) or T_ignition <= 0.0:
+        raise ValueError("T_ignition must be finite and positive")
+    if not np.isfinite(snapshot_interval) or snapshot_interval <= 0.0:
+        raise ValueError("snapshot_interval must be finite and positive")
+    if ambient_temperature is not None and (
+        not np.isfinite(ambient_temperature) or ambient_temperature <= 0.0
+    ):
         raise ValueError("ambient_temperature must be positive")
-    if initial_gas_temperature is not None and initial_gas_temperature <= 0.0:
+    if initial_gas_temperature is not None and (
+        not np.isfinite(initial_gas_temperature) or initial_gas_temperature <= 0.0
+    ):
         raise ValueError("initial_gas_temperature must be positive")
     if not np.isfinite(pressure_floor_pa) or pressure_floor_pa <= 0.0:
         raise ValueError("pressure_floor_pa must be finite and positive")
