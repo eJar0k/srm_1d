@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 
 import pytest
@@ -62,3 +63,18 @@ def test_workspace_report(
         f"{expected_report}"
     )
     assert captured.err == ""
+
+
+def test_missing_workspace_lock_exits_with_cli_error(tmp_path):
+    missing = tmp_path / "missing.json"
+    completed = subprocess.run(
+        [sys.executable, verify_workspace.__file__, "--lock", str(missing)],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    assert completed.returncode == 2
+    assert completed.stdout.startswith(f"ERROR: cannot read workspace lock {missing.resolve()}: ")
+    assert len(completed.stdout.splitlines()) == 1
+    assert completed.stderr == ""
