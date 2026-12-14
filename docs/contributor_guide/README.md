@@ -27,6 +27,7 @@ re-teach SRM physics or Python.
 | 03 | [`03_IGNITION.md`](03_IGNITION.md) | The pyrogen igniter plenum + the Goodman solid-heating ignition kernel + the source-assembly step | ✅ |
 | 04 | [`04_ADDINS.md`](04_ADDINS.md) | Deep-dive on each opt-in / experimental feature (Phase F/Z, radiation, topologies, diagnostic toggles) — the catalog below is the index | ✅ |
 | 05 | [`05_IO_AND_OPENMOTOR.md`](05_IO_AND_OPENMOTOR.md) | `.ric` loading, the openMotor adapter, the plugin boundary, channels, plotting | ✅ |
+| 06 | [Data provenance and evidence limitations](06_DATA_PROVENANCE.md) | Source attribution, uncertainty and limits of verification | Guidance |
 
 **Recommended reading order for a newcomer:** this README → `01_SIM_CORE`
 → then whichever of 02/03 matches what you're touching. Keep
