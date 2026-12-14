@@ -26,7 +26,12 @@ To define a parametric geometry programmatically, build it directly via
 __version__ = "0.8.1"
 
 # Main entry point
-from .simulation import run_simulation
+from .simulation import (
+    run_simulation,
+    estimate_simulation_duration,
+    TERMINATION_NAMES,
+    TERMINATION_CATEGORIES,
+)
 
 # v0.8.0 Phase 1 — channel result model (openMotor-aligned).
 # Additive: run_simulation() still returns the results dict; build_channels
