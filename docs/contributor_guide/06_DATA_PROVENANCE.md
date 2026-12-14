@@ -42,4 +42,4 @@ When changing documentation, retain existing source attribution, make correction
 
 ---
 
-**Authorship:** Adapted from existing fork documentation under the direction of Israel Shero. Drafted and edited by ChatGPT (OpenAI GPT-6.2; thinking-effort setting not exposed to the assistant), 2026-12-13. Human review: Israel Shero.
+**Authorship:** Adapted from existing fork documentation under the direction of Israel Shero. Drafted and edited by ChatGPT (OpenAI GPT-6.2; High thinking effort (user-confirmed)), 2026-12-13. Human review: Israel Shero.
