@@ -1,0 +1,72 @@
+{
+  "environment": {
+    "python": "3.10.10",
+    "platform": "macOS-26.7.3-x86_64-i386-64bit",
+    "machine": "x86_64",
+    "numpy": "1.24.3",
+    "has_numba": true,
+    "N_cells": 206,
+    "repeats": 15
+  },
+  "startup": {
+    "subprocess_import_ms": 1393.204,
+    "subprocess_first_cfl_ms": 1436.913
+  },
+  "kernels": {
+    "compute_dt_cfl": {
+      "numba_warm": {
+        "median_ms": 0.0017080019460991025,
+        "mean_ms": 0.0019845334463752806,
+        "std_ms": 0.000887100824852457,
+        "iqr_ms": 5.450056050904095e-05,
+        "min_ms": 0.001649001205805689,
+        "max_ms": 0.00512300175614655,
+        "peak_mem_kib": 2.0859375
+      },
+      "numpy_vectorized": {
+        "median_ms": 0.034545999369584024,
+        "mean_ms": 0.0441152670343096,
+        "std_ms": 0.027897940569163702,
+        "iqr_ms": 0.034923494240501896,
+        "min_ms": 0.02038799721049145,
+        "max_ms": 0.12343100388534367,
+        "peak_mem_kib": 3.9921875
+      },
+      "delta_numba_vs_numpy_abs": 0.0,
+      "python_fallback": {
+        "median_ms": 0.3881550001096912,
+        "mean_ms": 0.47554733221962425,
+        "std_ms": 0.1454418160464205,
+        "iqr_ms": 0.17578349797986448,
+        "min_ms": 0.37709399475716054,
+        "max_ms": 0.7927810002001934,
+        "peak_mem_kib": 2.1640625
+      },
+      "speedup_numba_vs_python": 227.25676688846667,
+      "delta_numba_vs_python_abs": 0.0
+    },
+    "piso_step": {
+      "numba_warm": {
+        "median_ms": 0.05587399937212467,
+        "mean_ms": 0.06246366635120163,
+        "std_ms": 0.016145659391089594,
+        "iqr_ms": 0.002612501702969894,
+        "min_ms": 0.055238000641111284,
+        "max_ms": 0.11549500050023198,
+        "peak_mem_kib": 56.6171875
+      },
+      "python_fallback": {
+        "median_ms": 2.287205003085546,
+        "mean_ms": 2.212365400919225,
+        "std_ms": 0.6744458330846916,
+        "iqr_ms": 0.6593479920411482,
+        "min_ms": 1.4930079996702261,
+        "max_ms": 3.2190780038945377,
+        "peak_mem_kib": 58.7138671875
+      },
+      "speedup_numba_vs_python": 40.93505080695233,
+      "delta_numba_vs_python_max_abs": 0.0,
+      "delta_numba_vs_python_max_rel": 0.0
+    }
+  }
+}
