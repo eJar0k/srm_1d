@@ -153,11 +153,15 @@ def plot_channels(result, names, *, display_units=None, time_name='time',
             axarr[0].set_title(title, fontsize=14)
         result_axes = axarr
 
-    if own_fig:
+    _finish_figure(fig, save_path, apply_layout=own_fig)
+    return fig, result_axes
+
+
+def _finish_figure(fig, save_path, *, apply_layout):
+    if apply_layout:
         plt.tight_layout()
     if save_path:
         save_figure(fig, save_path)
-    return fig, result_axes
 
 
 def _normalize_channel_source(result):
@@ -431,11 +435,7 @@ def plot_pressure(result, title="Head-End Pressure",
     ax.set_ylim(bottom=0)
     ax.set_xlim(left=0)
 
-    if own_fig:
-        plt.tight_layout()
-    if save_path:
-        save_figure(fig, save_path)
-
+    _finish_figure(fig, save_path, apply_layout=own_fig)
     return fig, ax
 
 
