@@ -43,3 +43,6 @@ env/
 *.pyd
 *.so
 *.dylib
+
+# PLOT-02 demo output (svg/pdf exports are not covered by *.png)
+plot02-demo/
