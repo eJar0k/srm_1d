@@ -142,3 +142,17 @@ try:
     )
 except ImportError:
     pass
+
+
+# Timestep policy system (Issue #2 - Adaptive timestep controller)
+from .timestep_policy import (
+    TimestepPolicy,
+    TimestepEvent,
+    TimestepEventType,
+    create_policy,
+    get_default_policy,
+)
+from .fixed_policy import FixedPolicy
+from .adaptive_policy import AdaptivePolicy
+from .timestep_controller import TimestepController
+from .simulation_policy import run_simulation_with_policy, run_simulation_classic
